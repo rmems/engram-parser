@@ -9,7 +9,7 @@ use super::tensor::Tensor;
 use crate::error::Result;
 
 /// Tensor directory and payload access shared by [`GgufLayout`] and
-/// [`GgufLayoutMmap`](super::map::GgufLayoutMmap).
+/// `GgufLayoutMmap` (with the `mmap` feature).
 ///
 /// MoE helpers ([`crate::analysis::moe::list_experts_from`],
 /// [`crate::analysis::moe::extract_expert_from`]) and other analysis code

@@ -11,7 +11,7 @@
 //! [`GgufLayout`](crate::gguf::GgufLayout). Mmap-backed checkpoints use
 //! the same helpers via [`list_experts_from`] / [`extract_expert_from`]
 //! (or the `*_mmap` aliases when the `mmap` feature is enabled) on
-//! [`GgufLayoutMmap`](crate::gguf::GgufLayoutMmap). Both paths share
+//! `GgufLayoutMmap`. Both paths share
 //! [`GgufTensorAccess`](crate::gguf::GgufTensorAccess) so parsing cannot
 //! drift between layout types.
 //!
@@ -19,7 +19,8 @@
 //!
 //! This is a model-analysis specialization, not part of the core
 //! checkpoint contract: entry points take a concrete GGUF layout type or
-//! [`GgufTensorAccess`], and [`RawTensor`] carries the GGUF-specific
+//! [`GgufTensorAccess`](crate::gguf::GgufTensorAccess), and [`RawTensor`]
+//! carries the GGUF-specific
 //! [`DType`](crate::gguf::DType) / `ggml_type` fields of its source
 //! tensor. It does not accept [`Checkpoint`](crate::checkpoint::Checkpoint)
 //! — a format-independent MoE/topology layer is planned v0.4 work.

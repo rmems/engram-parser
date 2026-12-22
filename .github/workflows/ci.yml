@@ -36,6 +36,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Clippy (all features)
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: Check rustdoc links (default and all features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --all-features --no-deps
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.features }})

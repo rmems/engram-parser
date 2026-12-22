@@ -370,7 +370,7 @@ cargo run --locked --example benchmark --profile bench --features bench,cuda
 
 | Local step | Workflow job |
 |------------|----------------|
-| fmt and default/all-feature Clippy | `quality` in `.github/workflows/ci.yml` (pinned Rust 1.99.0) |
+| fmt and default/all-feature Clippy and strict rustdoc | `quality` in `.github/workflows/ci.yml` (pinned Rust 1.99.0) |
 | default/all-feature tests and clean-tree guard | `test` matrix in `.github/workflows/ci.yml` (Linux, Windows, macOS) |
 | all-target/all-feature LCOV and Codecov upload | `coverage` in `.github/workflows/ci.yml` (Linux artifact retained) |
 | workflow lint and duplication/complexity analysis | `qlty` in `.github/workflows/ci.yml`; Rust fmt/Clippy remain authoritative |
