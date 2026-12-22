@@ -18,7 +18,7 @@ use crate::checkpoint::{CheckpointMetadata, TensorInfo};
 use super::json::JsonWriter;
 use super::role::{
     ClassifyContext, ParamKind, RoleAssignment, RoleConfidence, RoleScope, TensorRole,
-    classify_tensor, name_facts,
+    classify_tensor, name_facts, refine_stacked_experts,
 };
 
 /// Upper bound on the indices listed in [`TopologySummary::missing_layers`].
@@ -114,8 +114,8 @@ pub struct LayerTopology {
     /// `true` when a [`TensorRole::MoeRouter`] tensor is present.
     pub has_router: bool,
     /// Routed expert count: distinct `experts.N` indices, or the leading
-    /// dimension of a stacked `*_exps` tensor. `None` when no expert
-    /// tensor is present or the stacked tensors disagree.
+    /// dimension of stacked expert projections. `None` when no expert
+    /// tensor is confirmed or the stacked tensors disagree.
     pub expert_count: Option<usize>,
     /// `true` when a shared-expert tensor is present.
     pub has_shared_expert: bool,
@@ -546,6 +546,7 @@ pub(super) fn assemble(
         .into_iter()
         .map(|((stack, index), mut tensors)| {
             refine_layer_norms(&mut tensors);
+            refine_stacked_experts(&mut tensors);
             build_layer(stack, index, tensors)
         })
         .collect();

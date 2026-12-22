@@ -193,6 +193,13 @@ The `safetensors` feature adds the upstream `safetensors` crate as an optional d
 - a `RoleConfidence` on every tensor: unknown names stay `Unknown`, family-dependent names stay `Ambiguous` with the candidate roles listed, convention-dependent mappings (`w1`/`w3`/`w2`) are `Heuristic` with evidence;
 - deterministic, order-independent output with `Display` text and a dependency-free `to_json()`.
 
+For unindexed `experts` weights, topology discovery checks the leading expert
+axis against a different projection or router in the same block. For example,
+`mlp.experts.gate_up_proj` shaped `[8, 128, 32]` and `mlp.experts.down_proj`
+shaped `[8, 32, 64]` match a router shaped `[8, 32]`. The two projections
+form one conditional `StackedExperts` component with eight experts. Isolated
+or inconsistent projections stay `Ambiguous` and appear in `unclassified`.
+
 ```rust
 use engram_parser::analysis::transformer::discover_topology;
 use engram_parser::open_checkpoint;

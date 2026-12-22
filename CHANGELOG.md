@@ -134,6 +134,12 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- **Stacked expert projections ([RM-2816](https://linear.app/rpd-34/issue/RM-2816) / #160)**
+  Transformer topology now groups compatible rank-three `experts` projections
+  under `StackedExperts` and reads the expert count from their leading
+  dimension. Unconfirmed projections stay ambiguous and no longer create
+  a dense MLP component.
+
 - **Rustdoc links ([RM-2813](https://linear.app/rpd-34/issue/RM-2813) / #159):**
   Fixed broken MoE and optional mmap references. CI now treats rustdoc
   warnings as errors with both default and all features.
