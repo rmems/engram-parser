@@ -452,6 +452,80 @@ fn partial_layers_and_gaps_are_reported() {
 }
 
 #[test]
+fn decimal_counts_match_typed_counts_and_report_missing_layers() {
+    let inv = hf_dense_inventory();
+    let mut meta = CheckpointMetadata::new();
+    meta.insert("general.architecture", MetadataValue::String("tiny".into()));
+    meta.insert("tiny.block_count", MetadataValue::UInt(3));
+    meta.insert("tiny.expert_count", MetadataValue::Int(2));
+    let typed = discover_topology_from_parts(&inv, &meta);
+
+    for (blocks, experts) in [("3", "2"), ("+003", "02")] {
+        meta.insert("tiny.block_count", MetadataValue::String(blocks.into()));
+        meta.insert("tiny.expert_count", MetadataValue::String(experts.into()));
+        let topo = discover_topology_from_parts(&inv, &meta);
+        assert_eq!(topo.declared_layer_count, Some(3));
+        assert_eq!(topo.declared_expert_count, Some(2));
+        assert_eq!(topo.summary.layer_count, 2);
+        assert_eq!(topo.summary.missing_layers, [2]);
+        assert!(!topo.summary.is_moe);
+        assert_eq!(topo, typed);
+    }
+}
+
+#[test]
+fn declared_counts_require_an_explicit_architecture_and_matching_keys() {
+    let mut meta = CheckpointMetadata::new();
+    meta.insert("block_count", MetadataValue::String("7".into()));
+    meta.insert(".block_count", MetadataValue::String("6".into()));
+    meta.insert("other.expert_count", MetadataValue::String("5".into()));
+    meta.insert("tiny.block_count", MetadataValue::String("0".into()));
+    for arch in [None, Some(""), Some("unknown")] {
+        if let Some(arch) = arch {
+            meta.insert("general.architecture", MetadataValue::String(arch.into()));
+        }
+        let topo = discover_topology_from_parts(&[], &meta);
+        assert_eq!(topo.declared_layer_count, None);
+        assert_eq!(topo.declared_expert_count, None);
+        assert!(topo.summary.missing_layers.is_empty());
+    }
+
+    meta.insert("general.architecture", MetadataValue::String("tiny".into()));
+    let topo = discover_topology_from_parts(&[], &meta);
+    assert_eq!(topo.declared_layer_count, Some(0));
+    assert_eq!(topo.declared_expert_count, None);
+}
+
+#[test]
+fn invalid_declared_counts_are_ignored_independently() {
+    let mut meta = CheckpointMetadata::new();
+    meta.insert("general.architecture", MetadataValue::String("tiny".into()));
+    meta.insert("tiny.expert_count", MetadataValue::String("2".into()));
+    let overflow = (usize::MAX as u128 + 1).to_string();
+    for invalid in [
+        "", "+", "-1", " 3", "3 ", "3.0", "3e0", "0x3", "3_0", &overflow,
+    ] {
+        meta.insert("tiny.block_count", MetadataValue::String(invalid.into()));
+        let topo = discover_topology_from_parts(&[], &meta);
+        assert_eq!(topo.declared_layer_count, None, "{invalid:?}");
+        assert!(topo.summary.missing_layers.is_empty());
+        assert_eq!(topo.declared_expert_count, Some(2));
+    }
+
+    meta.insert("tiny.block_count", MetadataValue::UInt(1));
+    for invalid in [
+        MetadataValue::Int(-1),
+        MetadataValue::F32(2.0),
+        MetadataValue::String(overflow),
+    ] {
+        meta.insert("tiny.expert_count", invalid);
+        let topo = discover_topology_from_parts(&[], &meta);
+        assert_eq!(topo.declared_layer_count, Some(1));
+        assert_eq!(topo.declared_expert_count, None);
+    }
+}
+
+#[test]
 fn output_is_deterministic_and_order_independent() {
     let forward = hf_moe_inventory();
     let mut reversed = forward.clone();
@@ -676,10 +750,16 @@ fn missing_layers_are_bounded_against_hostile_indices() {
         "general.architecture",
         MetadataValue::String("llama".into()),
     );
-    meta.insert("llama.block_count", MetadataValue::UInt(u64::MAX));
-    let topo = discover_topology_from_parts(&[mock("blk.0.attn_q.weight", &[8, 8])], &meta);
-    assert!(topo.summary.missing_layers.len() <= MAX_MISSING_LAYERS);
-    assert!(topo.summary.missing_layers_truncated);
+    for count in [
+        MetadataValue::UInt(usize::MAX as u64),
+        MetadataValue::String(usize::MAX.to_string()),
+    ] {
+        meta.insert("llama.block_count", count);
+        let topo = discover_topology_from_parts(&[mock("blk.0.attn_q.weight", &[8, 8])], &meta);
+        assert_eq!(topo.declared_layer_count, Some(usize::MAX));
+        assert_eq!(topo.summary.missing_layers.len(), MAX_MISSING_LAYERS);
+        assert!(topo.summary.missing_layers_truncated);
+    }
 
     // Within the cap nothing is truncated.
     let inv = vec![
@@ -766,7 +846,7 @@ mod safetensors_backend {
     }
 
     /// Write a real Safetensors file holding the HF dense inventory (BF16 zeros).
-    fn write_hf_dense(dir: &std::path::Path) -> PathBuf {
+    fn write_hf_dense(dir: &std::path::Path, metadata: Option<&str>) -> PathBuf {
         let inv = hf_dense_inventory();
         let mut header = String::from("{");
         let mut offset = 0usize;
@@ -782,6 +862,9 @@ mod safetensors_backend {
             ));
             offset = end;
         }
+        if let Some(metadata) = metadata {
+            header.push_str(&format!(r#","__metadata__":{metadata}"#));
+        }
         header.push('}');
         let mut out = (header.len() as u64).to_le_bytes().to_vec();
         out.extend_from_slice(header.as_bytes());
@@ -792,9 +875,31 @@ mod safetensors_backend {
     }
 
     #[test]
+    fn safetensors_decimal_counts_preserve_raw_metadata() {
+        let dir = temp_dir("decimal-counts");
+        let path = write_hf_dense(
+            &dir.0,
+            Some(
+                r#"{"general.architecture":"tiny","tiny.block_count":"3","tiny.expert_count":"2"}"#,
+            ),
+        );
+        let st = engram_parser::open_checkpoint(path).unwrap();
+        let topo = discover_topology(&st);
+        assert_eq!(topo.architecture_hint.as_deref(), Some("tiny"));
+        assert_eq!(topo.declared_layer_count, Some(3));
+        assert_eq!(topo.declared_expert_count, Some(2));
+        assert_eq!(topo.summary.missing_layers, [2]);
+        for (key, raw) in [("tiny.block_count", "3"), ("tiny.expert_count", "2")] {
+            let value = st.metadata().get(key).unwrap();
+            assert_eq!(value.as_str(), Some(raw));
+            assert_eq!(value.as_u64(), None);
+        }
+    }
+
+    #[test]
     fn safetensors_checkpoint_matches_gguf_topology_shape() {
         let dir = temp_dir("hf-dense");
-        let path = write_hf_dense(&dir.0);
+        let path = write_hf_dense(&dir.0, None);
         let st = engram_parser::open_checkpoint(&path).unwrap();
         let st_topo = discover_topology(&st);
         let gguf_topo = discover_topology(&dense_gguf());

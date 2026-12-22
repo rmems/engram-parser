@@ -204,6 +204,18 @@ println!("{topo}");
 
 `cargo run --example transformer_topology -- [--json|--summary] <checkpoint>` prints the inventory. Works on GGUF and (with `--features safetensors`) Safetensors identically because it only sees the normalized contract. It never executes the model.
 
+With a nonempty `general.architecture` string, discovery reads the matching
+`<arch>.block_count` and `<arch>.expert_count` declarations. Both accept
+nonnegative integers and decimal strings in the `usize` range. Strings follow
+the same rules as Cortex (ASCII digits, optional leading `+`, leading zeros
+allowed). Missing keys, whitespace, negatives, floats and overflow leave only
+the affected count unset. Discovery reports zero as declared and leaves the
+original Safetensors strings intact.
+
+For example, `tiny.block_count="3"` with `general.architecture="tiny"` and layers
+0 and 1 reports two discovered layers and `missing_layers = [2]`. The list stops
+at `MAX_MISSING_LAYERS` (4,096) and `missing_layers_truncated` flags further gaps.
+
 ## What it does NOT do
 
 - No neural-network math: no `matmul`, forward pass, routing execution, or softmax.

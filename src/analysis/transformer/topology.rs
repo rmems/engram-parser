@@ -189,14 +189,19 @@ pub struct TopologySummary {
 /// [`super::discover_topology_from_parts`]. Nothing here is executed or
 /// validated numerically; `*_hint` fields and heuristic roles are
 /// evidence, not claims.
+///
+/// Declared counts use the exact, nonempty `general.architecture` prefix.
+/// Each accepts a nonnegative integer or a decimal string that parses as
+/// [`usize`] (ASCII digits with an optional leading `+`). Missing, malformed,
+/// floating-point or out-of-range values yield `None` for that count.
+/// Discovery leaves the original metadata unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransformerTopology {
-    /// `general.architecture` (GGUF) when present; Safetensors has no
-    /// equivalent and leaves this `None`.
+    /// Explicit `general.architecture` string from GGUF or Safetensors.
     pub architecture_hint: Option<String>,
-    /// `<arch>.block_count` (GGUF) when present.
+    /// `<arch>.block_count` used to check for missing layers in the primary stack.
     pub declared_layer_count: Option<usize>,
-    /// `<arch>.expert_count` (GGUF) when present.
+    /// `<arch>.expert_count`, independent of the experts observed in each layer.
     pub declared_expert_count: Option<usize>,
     /// Tensors with no layer index, sorted by name.
     pub global: Vec<RoleAssignment>,
@@ -555,11 +560,12 @@ pub(super) fn assemble(
         .and_then(|v| v.as_str())
         .map(str::to_owned);
     let declared = |suffix: &str| {
-        architecture_hint
-            .as_deref()
-            .and_then(|arch| metadata.get(&format!("{arch}.{suffix}")))
-            .and_then(|v| v.as_u64())
-            .and_then(|v| usize::try_from(v).ok())
+        let arch = architecture_hint.as_deref().filter(|s| !s.is_empty())?;
+        let value = metadata.get(&format!("{arch}.{suffix}"))?;
+        match value.as_str() {
+            Some(decimal) => decimal.parse::<usize>().ok(),
+            None => usize::try_from(value.as_u64()?).ok(),
+        }
     };
     let declared_layer_count = declared("block_count");
     let declared_expert_count = declared("expert_count");
