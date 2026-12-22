@@ -134,6 +134,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- **Rustdoc links ([RM-2813](https://linear.app/rpd-34/issue/RM-2813) / #159):**
+  Fixed broken MoE and optional mmap references. CI now treats rustdoc
+  warnings as errors with both default and all features.
+
 - **GGUF tensor offset alignment ([RM-2204](https://linear.app/rpd-34/issue/RM-2204) / #120):**
   `finalize_tensor_offsets` now rejects any tensor whose `relative_offset` is
   not a multiple of `general.alignment` (default 32) with `InvalidLayout`

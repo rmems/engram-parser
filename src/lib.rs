@@ -76,7 +76,7 @@
 //!
 //! MoE expert analysis (GGUF-specific) uses the canonical
 //! [`analysis::moe`] path. Owned loads use [`load_gguf`]; with the
-//! `mmap` feature, [`load_gguf_mmap`] plus [`analysis::moe::list_experts_from`]
+//! `mmap` feature, `load_gguf_mmap` plus [`analysis::moe::list_experts_from`]
 //! / [`analysis::moe::extract_expert_from`] avoid copying the file into a
 //! `Vec<u8>` (payloads are still cloned into owned expert buffers).
 //!
