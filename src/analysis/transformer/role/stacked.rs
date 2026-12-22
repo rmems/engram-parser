@@ -5,15 +5,47 @@ use std::collections::BTreeMap;
 
 use super::{NameParts, ParamKind, RoleAssignment, RoleConfidence, RoleScope, TensorRole};
 
-struct Projection<'a> {
+struct Candidate<'a> {
     component: String,
     role: TensorRole,
     tensor: &'a mut RoleAssignment,
 }
 
-impl Projection<'_> {
+impl<'a> Candidate<'a> {
+    fn in_block(t: &'a mut RoleAssignment) -> Option<(String, Self)> {
+        if t.scope != RoleScope::Layer || t.param == ParamKind::Other {
+            return None;
+        }
+        let (role, depth) = if let Some(role) = projection_role(t) {
+            (role, 2) // experts.<projection>
+        } else if t.role == TensorRole::MoeRouter || t.alternatives.contains(&TensorRole::MoeRouter)
+        {
+            (TensorRole::MoeRouter, 1)
+        } else {
+            return None;
+        };
+        let parts = NameParts::new(&t.name);
+        if role.is_mlp_projection() && (parts.parent() != "experts" || parts.in_attention) {
+            return None;
+        }
+        let prefix = parts.segments[..parts.segments.len().checked_sub(depth)?].join(".");
+        Some((
+            prefix,
+            Self {
+                component: parts.component,
+                role,
+                tensor: t,
+            },
+        ))
+    }
+
     fn confirm(self, reason: &'static str) {
-        self.tensor.scope = RoleScope::StackedExperts;
+        if self.tensor.role != TensorRole::Unknown {
+            return; // Preserve existing router confidence and evidence.
+        }
+        if self.role.is_mlp_projection() {
+            self.tensor.scope = RoleScope::StackedExperts;
+        }
         self.tensor.role = self.role;
         self.tensor.alternatives.clear();
         self.tensor.confidence = RoleConfidence::Heuristic;
@@ -23,42 +55,72 @@ impl Projection<'_> {
 
 #[derive(Default)]
 struct ExpertBlock<'a> {
-    weights: Vec<Projection<'a>>,
-    biases: Vec<Projection<'a>>,
-    routers: Vec<&'a mut RoleAssignment>,
+    weights: Vec<Candidate<'a>>,
+    biases: Vec<Candidate<'a>>,
+    routers: Vec<Candidate<'a>>,
 }
 
-/// Normalize outermost-first weights to (experts, hidden, intermediate).
+#[derive(Clone, Copy)]
+enum MatrixOrder {
+    OutputFirst,
+    InputFirst,
+}
+
+impl MatrixOrder {
+    fn axes(self, a: usize, b: usize) -> (usize, usize) {
+        match self {
+            Self::OutputFirst => (a, b),
+            Self::InputFirst => (b, a),
+        }
+    }
+
+    fn matches_bias(self, weight: &[usize], bias: &[usize]) -> bool {
+        match *weight {
+            [experts, _] => bias == [experts], // Router
+            [experts, a, b] => bias == [experts, self.axes(a, b).0],
+            _ => false,
+        }
+    }
+}
+
+/// Normalize both matrix orders to (experts, hidden, intermediate).
 /// A fused gate/up has twice the intermediate width.
-fn expert_shape(role: TensorRole, dims: &[usize]) -> Option<(usize, usize, usize)> {
-    let &[experts, rows, cols] = dims else {
+fn expert_shape(
+    role: TensorRole,
+    dims: &[usize],
+    order: MatrixOrder,
+) -> Option<(usize, usize, usize)> {
+    let &[experts, a, b] = dims else {
         return None;
     };
-    if experts == 0 || rows == 0 || cols == 0 {
+    let (output, input) = order.axes(a, b);
+    if experts == 0 || input == 0 || output == 0 {
         return None;
     }
     match role {
-        TensorRole::MlpGateUp if rows % 2 == 0 => Some((experts, cols, rows / 2)),
-        TensorRole::MlpGate | TensorRole::MlpUp => Some((experts, cols, rows)),
-        TensorRole::MlpDown => Some((experts, rows, cols)),
+        TensorRole::MlpGateUp if output % 2 == 0 => Some((experts, input, output / 2)),
+        TensorRole::MlpGate | TensorRole::MlpUp => Some((experts, input, output)),
+        TensorRole::MlpDown => Some((experts, output, input)),
         _ => None,
     }
 }
 
 impl<'a> ExpertBlock<'a> {
-    fn add_projection(&mut self, p: Projection<'a>) {
+    fn add(&mut self, p: Candidate<'a>) {
         match p.tensor.param {
+            ParamKind::Weight if p.role == TensorRole::MoeRouter => self.routers.push(p),
             ParamKind::Weight => self.weights.push(p),
             ParamKind::Bias => self.biases.push(p),
             ParamKind::Other => {}
         }
     }
 
-    fn consistent(&self) -> bool {
+    fn consistent(&self, order: MatrixOrder) -> bool {
         let Some((first, others)) = self.weights.split_first() else {
             return false;
         };
-        let Some(shape @ (experts, hidden, _)) = expert_shape(first.role, &first.tensor.dims)
+        let Some(shape @ (experts, hidden, _)) =
+            expert_shape(first.role, &first.tensor.dims, order)
         else {
             return false;
         };
@@ -66,40 +128,56 @@ impl<'a> ExpertBlock<'a> {
         (sibling || !self.routers.is_empty())
             && others
                 .iter()
-                .all(|p| expert_shape(p.role, &p.tensor.dims) == Some(shape))
-            && self.routers.iter().all(|t| t.dims == [experts, hidden])
+                .all(|p| expert_shape(p.role, &p.tensor.dims, order) == Some(shape))
+            && self
+                .routers
+                .iter()
+                .all(|p| p.tensor.dims == [experts, hidden])
     }
 
-    fn resolve(self) {
-        if !self.consistent() {
+    fn resolve_biases(&mut self, orders: &[MatrixOrder]) {
+        if self.biases.is_empty() {
+            return;
+        }
+        // Both the router and an expert projection may be named `gate`.
+        let weights: BTreeMap<_, _> = self
+            .weights
+            .iter()
+            .chain(&self.routers)
+            .map(|p| ((p.role, p.component.as_str()), p.tensor.dims.as_slice()))
+            .collect();
+        for p in self.biases.drain(..) {
+            let key = (p.role, p.component.as_str());
+            let Some(weight) = weights.get(&key) else {
+                continue;
+            };
+            // The expert axis can be certain even if the output axis is not.
+            if orders
+                .iter()
+                .all(|order| order.matches_bias(weight, &p.tensor.dims))
+            {
+                p.confirm("bias_matches_confirmed_weight");
+            }
+        }
+    }
+
+    fn resolve(mut self) {
+        let orders: Vec<_> = [MatrixOrder::OutputFirst, MatrixOrder::InputFirst]
+            .into_iter()
+            .filter(|&order| self.consistent(order))
+            .collect();
+        if orders.is_empty() {
             for p in self.weights {
                 p.tensor.evidence.push("unconfirmed_expert_axis");
             }
             return;
         }
-
-        // Only confirmed weights can establish the expected [experts, output]
-        // bias shape. Two names for the same role need not share parameters.
-        let bias_shapes: BTreeMap<_, _> = self
-            .weights
-            .iter()
-            .map(|p| (p.component.as_str(), &p.tensor.dims[..2]))
-            .collect();
-        for p in self.biases {
-            if bias_shapes.get(p.component.as_str()).copied() == Some(p.tensor.dims.as_slice()) {
-                p.confirm("bias_matches_stacked_weight");
-            }
-        }
+        self.resolve_biases(&orders);
         for p in self.weights {
             p.confirm("consistent_leading_expert_axis");
         }
-        for t in self.routers {
-            if t.role == TensorRole::Unknown {
-                t.role = TensorRole::MoeRouter;
-                t.alternatives.clear();
-                t.confidence = RoleConfidence::Heuristic;
-                t.evidence.push("gate_matches_stacked_expert_axis");
-            }
+        for p in self.routers {
+            p.confirm("gate_matches_stacked_expert_axis");
         }
     }
 }
@@ -112,11 +190,6 @@ fn projection_role(t: &RoleAssignment) -> Option<TensorRole> {
     }
 }
 
-fn is_router_weight(t: &RoleAssignment) -> bool {
-    t.param == ParamKind::Weight
-        && (t.role == TensorRole::MoeRouter || t.alternatives.contains(&TensorRole::MoeRouter))
-}
-
 /// Match only direct siblings in the same block. Another MLP in this
 /// layer must neither confirm the expert axis nor supply its router.
 pub(in crate::analysis::transformer) fn refine_stacked_experts(tensors: &mut [RoleAssignment]) {
@@ -124,29 +197,8 @@ pub(in crate::analysis::transformer) fn refine_stacked_experts(tensors: &mut [Ro
         return;
     }
     let mut blocks = BTreeMap::<String, ExpertBlock>::new();
-    for t in tensors {
-        if t.scope != RoleScope::Layer {
-            continue;
-        }
-        if let Some(role) = projection_role(t) {
-            let parts = NameParts::new(&t.name);
-            if parts.parent() != "experts" || parts.in_attention {
-                continue;
-            }
-            let prefix = parts.segments[..parts.segments.len() - 2].join(".");
-            blocks
-                .entry(prefix)
-                .or_default()
-                .add_projection(Projection {
-                    component: parts.component,
-                    role,
-                    tensor: t,
-                });
-        } else if is_router_weight(t) {
-            let parts = NameParts::new(&t.name);
-            let prefix = parts.segments[..parts.segments.len() - 1].join(".");
-            blocks.entry(prefix).or_default().routers.push(t);
-        }
+    for (prefix, candidate) in tensors.iter_mut().filter_map(Candidate::in_block) {
+        blocks.entry(prefix).or_default().add(candidate);
     }
     for block in blocks.into_values() {
         block.resolve();

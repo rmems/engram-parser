@@ -514,6 +514,15 @@ fn strip_param_suffix(segments: &mut Vec<String>) -> ParamKind {
     if segments.len() < 2 {
         return ParamKind::Weight;
     }
+    // GPT-OSS stores biases as parameters named alongside each expert
+    // projection, e.g. `experts.gate_up_proj_bias`.
+    if let [.., parent, name] = segments.as_mut_slice()
+        && parent == "experts"
+        && matches!(name.as_str(), "gate_up_proj_bias" | "down_proj_bias")
+    {
+        name.truncate(name.len() - "_bias".len());
+        return ParamKind::Bias;
+    }
     let last = segments.last().map(String::as_str).unwrap_or_default();
     match PARAM_SUFFIXES.iter().find(|(s, _)| *s == last) {
         Some((_, kind)) => {

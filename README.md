@@ -197,10 +197,14 @@ For unindexed `experts` weights, topology discovery checks the leading expert
 axis against a different projection or router in the same block. For example,
 `mlp.experts.gate_up_proj` shaped `[8, 128, 32]` and `mlp.experts.down_proj`
 shaped `[8, 32, 64]` match a router shaped `[8, 32]`. The two projections
-form one conditional `StackedExperts` component with eight experts. A bias
-joins its confirmed projection only when its name and `[experts, output]`
-shape match the weight. Isolated or inconsistent projections stay
-`Ambiguous` and appear in `unclassified`.
+form one conditional `StackedExperts` component with eight experts.
+
+All projections in a block must agree on a matrix order, either
+`[experts, output, input]` or `[experts, input, output]` (GPT-OSS).
+Projection biases must match the weight name and have shape
+`[experts, output]` in every compatible order. Router biases use
+`[experts]`. Isolated or inconsistent projections stay `Ambiguous`
+and appear in `unclassified`.
 
 ```rust
 use engram_parser::analysis::transformer::discover_topology;

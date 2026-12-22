@@ -176,27 +176,111 @@ fn stacked_expert_projections_belong_to_one_conditional_component() {
 }
 
 #[test]
+fn gpt_oss_bf16_input_first_experts_include_their_biases() {
+    let inv = [
+        mock("model.layers.0.mlp.router.weight", &[32, 2880]),
+        mock("model.layers.0.mlp.router.bias", &[32]),
+        mock("model.layers.0.mlp.experts.gate_up_proj", &[32, 2880, 5760]),
+        mock("model.layers.0.mlp.experts.gate_up_proj_bias", &[32, 5760]),
+        mock("model.layers.0.mlp.experts.down_proj", &[32, 2880, 2880]),
+        mock("model.layers.0.mlp.experts.down_proj_bias", &[32, 2880]),
+    ];
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    let layer = topo.layer(0).unwrap();
+    assert_eq!(layer.expert_count, Some(32));
+    assert!(!layer.has_dense_mlp);
+    let view = topo.components();
+    let groups = &view.layers[0].components;
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].kind, ComponentKind::MoeRouter);
+    assert_eq!(groups[0].parameter_count, 32 * (2880 + 1));
+    assert_eq!(groups[1].kind, ComponentKind::StackedExperts);
+    assert_eq!(groups[1].members.len(), 4);
+    assert_eq!(groups[1].parameter_count, 32 * (2880 + 1) * (5760 + 2880));
+    assert!(view.unclassified.is_empty());
+}
+
+#[test]
+fn input_first_bias_requires_the_output_dimension() {
+    let bias = "model.layers.0.mlp.experts.up_proj.bias";
+    let mut inv = vec![
+        mock("model.layers.0.mlp.router.weight", &[8, 32]),
+        mock("model.layers.0.mlp.experts.up_proj.weight", &[8, 32, 64]),
+        mock(bias, &[8, 32]),
+    ];
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.layer(0).unwrap().expert_count, Some(8));
+    assert_eq!(
+        topo.tensor(bias).unwrap().confidence,
+        RoleConfidence::Ambiguous
+    );
+    inv[2] = mock(bias, &[8, 64]);
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.tensor(bias).unwrap().scope, RoleScope::StackedExperts);
+
+    // Both orders fit without the router. Only the expert axis is certain.
+    inv[0] = mock("model.layers.0.mlp.experts.down_proj.weight", &[8, 64, 32]);
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.layer(0).unwrap().expert_count, Some(8));
+    assert_eq!(
+        topo.tensor(bias).unwrap().confidence,
+        RoleConfidence::Ambiguous
+    );
+}
+
+#[test]
 fn stacked_expert_gate_is_a_projection_distinct_from_the_router() {
     let gate = "model.layers.0.mlp.experts.gate.weight";
+    let gate_bias = "model.layers.0.mlp.experts.gate.bias";
     let router = "model.layers.0.mlp.gate.weight";
+    let router_bias = "model.layers.0.mlp.gate.bias";
     let inv = [
+        mock(router_bias, &[8]),
         mock(gate, &[8, 64, 32]),
+        mock(gate_bias, &[8, 64]),
         mock("model.layers.0.mlp.experts.down_proj", &[8, 32, 64]),
         mock(router, &[8, 32]),
     ];
     let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
     assert_eq!(topo.tensor(router).unwrap().role, TensorRole::MoeRouter);
+    assert_eq!(
+        topo.tensor(router_bias).unwrap().role,
+        TensorRole::MoeRouter
+    );
     assert_eq!(topo.tensor(gate).unwrap().role, TensorRole::MlpGate);
+    assert_eq!(topo.tensor(gate_bias).unwrap().role, TensorRole::MlpGate);
     assert_eq!(topo.layer(0).unwrap().expert_count, Some(8));
     let view = topo.components();
+    let router = &view.layers[0].components[0];
+    assert_eq!(router.kind, ComponentKind::MoeRouter);
+    assert_eq!(router.parameter_count, 8 * (32 + 1));
     let stacked = view.layers[0]
         .components
         .iter()
         .find(|c| c.kind == ComponentKind::StackedExperts)
         .unwrap();
     assert!(stacked.members.iter().any(|m| m.name == gate));
-    assert_eq!(stacked.parameter_count, 8 * 2 * 64 * 32);
+    assert_eq!(stacked.parameter_count, 8 * (2 * 64 * 32 + 64));
     assert!(view.unclassified.is_empty());
+}
+
+#[test]
+fn stacked_experts_do_not_confirm_an_unmatched_router_bias() {
+    let bias = "model.layers.0.mlp.gate.bias";
+    for (weight, width) in [("router", 8), ("gate", 4)] {
+        let inv = [
+            mock(bias, &[width]),
+            mock(&format!("model.layers.0.mlp.{weight}.weight"), &[8, 32]),
+            mock("model.layers.0.mlp.experts.gate_up_proj", &[8, 128, 32]),
+            mock("model.layers.0.mlp.experts.down_proj", &[8, 32, 64]),
+        ];
+        let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+        assert_eq!(
+            topo.tensor(bias).unwrap().confidence,
+            RoleConfidence::Ambiguous
+        );
+        assert_eq!(topo.layer(0).unwrap().expert_count, Some(8));
+    }
 }
 
 #[test]
@@ -278,6 +362,7 @@ fn conflicting_expert_shapes_stay_unclassified() {
         ([8, 32], [8, 128, 32], &[4, 32, 64]),     // leading axes disagree
         ([8, 32], [8, 128, 32], &[8, 16, 64]),     // hidden widths disagree
         ([8, 32], [8, 128, 32], &[8, 32, 32]),     // fused width disagrees
+        ([8, 32], [8, 32, 128], &[8, 32, 64]),     // mixed matrix orientations
         ([8, 32], [8, 129, 32], &[8, 32, 64]),     // odd fused width
         ([0, 32], [0, 128, 32], &[0, 32, 64]),     // empty expert axis
         ([8, 32], [8, 128, 32], &[32, 64, 8]),     // expert axis last
