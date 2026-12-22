@@ -12,6 +12,9 @@
 //! [`RoleConfidence::Ambiguous`] plus the candidate roles, never
 //! silently resolved.
 
+mod stacked;
+
+pub(super) use stacked::refine_stacked_experts;
 use std::fmt;
 
 use crate::checkpoint::TensorInfo;
@@ -129,6 +132,13 @@ impl TensorRole {
                 | Self::MoeRouter
         )
     }
+
+    fn is_mlp_projection(self) -> bool {
+        matches!(
+            self,
+            Self::MlpGate | Self::MlpUp | Self::MlpDown | Self::MlpGateUp
+        )
+    }
 }
 
 impl fmt::Display for TensorRole {
@@ -147,7 +157,8 @@ pub enum RoleScope {
     Layer,
     /// One routed MoE expert stored as its own tensor.
     Expert(usize),
-    /// All routed experts stacked into one tensor (llama.cpp `*_exps`).
+    /// All routed experts stacked into one tensor (GGUF `*_exps` or a
+    /// corroborated rank-three projection under `experts`).
     StackedExperts,
     /// An always-on shared expert (Qwen-MoE / DeepSeek style).
     SharedExpert,
@@ -213,8 +224,8 @@ pub enum RoleConfidence {
     /// The mapping depends on a convention assumption (for example the
     /// `w1`/`w3`/`w2` = gate/up/down ordering of the original Llama release).
     Heuristic,
-    /// Several roles are plausible and the checkpoint gives no evidence to
-    /// pick one. `role` is [`TensorRole::Unknown`]; see `alternatives`.
+    /// The role or its scope is uncertain. `role` is [`TensorRole::Unknown`].
+    /// See `alternatives` for the candidate roles and `evidence` for why.
     Ambiguous,
     /// No convention matched.
     Unknown,
@@ -296,14 +307,17 @@ pub(super) fn name_facts(name: &str) -> NameFacts {
     let parts = NameParts::new(name);
     NameFacts {
         layer_key: parts.layer_key(),
-        names_expert_tensor: parts.in_experts || parts.in_shared_expert,
+        // An unindexed `experts` path needs shape evidence before it can
+        // disambiguate a gate. Check it alongside its siblings instead.
+        names_expert_tensor: parts.scope().is_moe(),
     }
 }
 
 /// Classify one tensor by name and shape.
 ///
-/// Pure and deterministic. Uses `ctx` only to break the documented
-/// `gate` ambiguity; a default context never claims MoE.
+/// Uses `ctx` only to break the documented `gate` ambiguity. Unindexed
+/// `experts` projections stay ambiguous in isolation. Topology discovery
+/// compares them with their siblings to establish a stacked expert axis.
 pub fn classify_tensor(info: &TensorInfo, ctx: ClassifyContext) -> RoleAssignment {
     let parts = NameParts::new(&info.name);
     let dims = info.shape.dims().to_vec();
@@ -337,6 +351,17 @@ pub fn classify_tensor(info: &TensorInfo, ctx: ClassifyContext) -> RoleAssignmen
         Outcome::Unknown => {
             assignment.evidence.push("no_convention_match");
         }
+    }
+
+    if assignment.scope == RoleScope::Layer
+        && assignment.role.is_mlp_projection()
+        && parts.parent() == "experts"
+    {
+        // An unresolved expert projection must not become a dense MLP.
+        assignment.alternatives.push(assignment.role);
+        assignment.role = TensorRole::Unknown;
+        assignment.confidence = RoleConfidence::Ambiguous;
+        assignment.evidence.push("unindexed_expert_projection");
     }
 
     if parts.in_attention {
@@ -488,6 +513,15 @@ impl NameParts {
 fn strip_param_suffix(segments: &mut Vec<String>) -> ParamKind {
     if segments.len() < 2 {
         return ParamKind::Weight;
+    }
+    // GPT-OSS stores biases as parameters named alongside each expert
+    // projection, e.g. `experts.gate_up_proj_bias`.
+    if let [.., parent, name] = segments.as_mut_slice()
+        && parent == "experts"
+        && matches!(name.as_str(), "gate_up_proj_bias" | "down_proj_bias")
+    {
+        name.truncate(name.len() - "_bias".len());
+        return ParamKind::Bias;
     }
     let last = segments.last().map(String::as_str).unwrap_or_default();
     match PARAM_SUFFIXES.iter().find(|(s, _)| *s == last) {
