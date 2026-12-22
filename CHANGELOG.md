@@ -138,6 +138,11 @@ All notable changes to this project are documented in this file.
   Fixed broken MoE and optional mmap references. CI now treats rustdoc
   warnings as errors with both default and all features.
 
+- **Transformer topology counts ([RM-2817](https://linear.app/rpd-34/issue/RM-2817) / #161)**
+  Discovery now reads architecture-prefixed decimal `block_count` and
+  `expert_count` strings from Safetensors as it does typed integers from GGUF.
+  Declared layer counts now reveal trailing gaps without changing raw metadata.
+
 - **GGUF tensor offset alignment ([RM-2204](https://linear.app/rpd-34/issue/RM-2204) / #120):**
   `finalize_tensor_offsets` now rejects any tensor whose `relative_offset` is
   not a multiple of `general.alignment` (default 32) with `InvalidLayout`
