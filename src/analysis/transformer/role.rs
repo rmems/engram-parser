@@ -12,7 +12,9 @@
 //! [`RoleConfidence::Ambiguous`] plus the candidate roles, never
 //! silently resolved.
 
-use std::collections::BTreeMap;
+mod stacked;
+
+pub(super) use stacked::refine_stacked_experts;
 use std::fmt;
 
 use crate::checkpoint::TensorInfo;
@@ -369,105 +371,6 @@ pub fn classify_tensor(info: &TensorInfo, ctx: ClassifyContext) -> RoleAssignmen
         assignment.evidence.push("feed_forward_context");
     }
     assignment
-}
-
-#[derive(Default)]
-struct ExpertBlock<'a> {
-    projections: Vec<(TensorRole, &'a mut RoleAssignment)>,
-    routers: Vec<&'a mut RoleAssignment>,
-}
-
-/// Normalize outermost-first weights to (experts, hidden, intermediate).
-/// A fused gate/up has twice the intermediate width.
-fn expert_shape(role: TensorRole, dims: &[usize]) -> Option<(usize, usize, usize)> {
-    let &[experts, rows, cols] = dims else {
-        return None;
-    };
-    if experts == 0 || rows == 0 || cols == 0 {
-        return None;
-    }
-    match role {
-        TensorRole::MlpGateUp if rows % 2 == 0 => Some((experts, cols, rows / 2)),
-        TensorRole::MlpGate | TensorRole::MlpUp => Some((experts, cols, rows)),
-        TensorRole::MlpDown => Some((experts, rows, cols)),
-        _ => None,
-    }
-}
-
-impl ExpertBlock<'_> {
-    fn consistent(&self) -> bool {
-        let Some(((role, first), others)) = self.projections.split_first() else {
-            return false;
-        };
-        let Some(shape @ (experts, hidden, _)) = expert_shape(*role, &first.dims) else {
-            return false;
-        };
-        let sibling = others.iter().any(|(other, _)| other != role);
-        (sibling || !self.routers.is_empty())
-            && others
-                .iter()
-                .all(|(r, t)| expert_shape(*r, &t.dims) == Some(shape))
-            && self.routers.iter().all(|t| t.dims == [experts, hidden])
-    }
-
-    fn resolve(self) {
-        if !self.consistent() {
-            for (_, t) in self.projections {
-                t.evidence.push("unconfirmed_expert_axis");
-            }
-            return;
-        }
-        for (role, t) in self.projections {
-            t.scope = RoleScope::StackedExperts;
-            t.role = role;
-            t.alternatives.clear();
-            t.confidence = RoleConfidence::Heuristic;
-            t.evidence.push("consistent_leading_expert_axis");
-        }
-        for t in self.routers {
-            if t.role == TensorRole::Unknown {
-                t.role = TensorRole::MoeRouter;
-                t.alternatives.clear();
-                t.confidence = RoleConfidence::Heuristic;
-                t.evidence.push("gate_matches_stacked_expert_axis");
-            }
-        }
-    }
-}
-
-/// Match only direct siblings in the same block. Another MLP in this
-/// layer must neither confirm the expert axis nor supply its router.
-pub(super) fn refine_stacked_experts(tensors: &mut [RoleAssignment]) {
-    // A single candidate role means only the scope remains unresolved.
-    let projection = |t: &RoleAssignment| match t.alternatives.as_slice() {
-        &[role] if role.is_mlp_projection() => Some(role),
-        _ => None,
-    };
-    if !tensors.iter().any(|t| projection(t).is_some()) {
-        return;
-    }
-    let mut blocks = BTreeMap::<String, ExpertBlock>::new();
-    for t in tensors {
-        if t.scope != RoleScope::Layer || t.param != ParamKind::Weight {
-            continue;
-        }
-        if let Some(role) = projection(t) {
-            let parts = NameParts::new(&t.name);
-            if parts.parent() != "experts" || parts.in_attention || parts.component == "gate" {
-                continue;
-            }
-            let block = parts.segments[..parts.segments.len() - 2].join(".");
-            blocks.entry(block).or_default().projections.push((role, t));
-        } else if t.role == TensorRole::MoeRouter || t.alternatives.contains(&TensorRole::MoeRouter)
-        {
-            let parts = NameParts::new(&t.name);
-            let block = parts.segments[..parts.segments.len() - 1].join(".");
-            blocks.entry(block).or_default().routers.push(t);
-        }
-    }
-    for block in blocks.into_values() {
-        block.resolve();
-    }
 }
 
 /// Marker segments that identify a layer index (`blk.3`, `layers.3`, `h.3`).

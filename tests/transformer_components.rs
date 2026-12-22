@@ -176,6 +176,69 @@ fn stacked_expert_projections_belong_to_one_conditional_component() {
 }
 
 #[test]
+fn stacked_expert_gate_is_a_projection_distinct_from_the_router() {
+    let gate = "model.layers.0.mlp.experts.gate.weight";
+    let router = "model.layers.0.mlp.gate.weight";
+    let inv = [
+        mock(gate, &[8, 64, 32]),
+        mock("model.layers.0.mlp.experts.down_proj", &[8, 32, 64]),
+        mock(router, &[8, 32]),
+    ];
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.tensor(router).unwrap().role, TensorRole::MoeRouter);
+    assert_eq!(topo.tensor(gate).unwrap().role, TensorRole::MlpGate);
+    assert_eq!(topo.layer(0).unwrap().expert_count, Some(8));
+    let view = topo.components();
+    let stacked = view.layers[0]
+        .components
+        .iter()
+        .find(|c| c.kind == ComponentKind::StackedExperts)
+        .unwrap();
+    assert!(stacked.members.iter().any(|m| m.name == gate));
+    assert_eq!(stacked.parameter_count, 8 * 2 * 64 * 32);
+    assert!(view.unclassified.is_empty());
+}
+
+#[test]
+fn stacked_expert_bias_requires_a_confirmed_matching_weight() {
+    let bias = "model.layers.0.mlp.experts.gate_up_proj.bias";
+    let down = "model.layers.0.mlp.experts.down_proj.bias";
+    let alias = "model.layers.0.mlp.experts.w13.bias";
+    let inv = [
+        mock(bias, &[8, 128]),
+        mock(down, &[8, 64]),   // Wrong output width.
+        mock(alias, &[8, 128]), // Same role but no w13 weight.
+        mock(
+            "model.layers.0.mlp.experts.gate_up_proj.weight",
+            &[8, 128, 32],
+        ),
+        mock("model.layers.0.mlp.experts.down_proj", &[8, 32, 64]),
+    ];
+    // A matching bias cannot validate the expert axis on its own.
+    let isolated = discover_topology_from_parts(&inv[..4], &CheckpointMetadata::new());
+    assert_eq!(isolated.layer(0).unwrap().expert_count, None);
+    assert_eq!(
+        isolated.tensor(bias).unwrap().confidence,
+        RoleConfidence::Ambiguous
+    );
+
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.tensor(bias).unwrap().scope, RoleScope::StackedExperts);
+    assert!(!topo.layer(0).unwrap().has_dense_mlp);
+    let view = topo.components();
+    let stacked = &view.layers[0].components[0];
+    assert_eq!(stacked.kind, ComponentKind::StackedExperts);
+    assert_eq!(stacked.parameter_count, 8 * (128 * 32 + 32 * 64 + 128));
+    assert_eq!(view.unclassified.len(), 2);
+    for name in [down, alias] {
+        assert_eq!(
+            topo.tensor(name).unwrap().confidence,
+            RoleConfidence::Ambiguous
+        );
+    }
+}
+
+#[test]
 fn separate_stacked_experts_preserve_real_dense_and_shared_projections() {
     let inv = [
         mock("model.layers.0.mlp.experts.gate_proj.weight", &[8, 64, 32]),
