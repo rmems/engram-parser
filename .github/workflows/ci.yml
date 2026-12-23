@@ -29,7 +29,7 @@ jobs:
         with:
           toolchain: "1.99.0"
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy (default features)
@@ -60,7 +60,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
           toolchain: "1.99.0"
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
       - name: Test ${{ matrix.features }} features
         shell: bash
         env:
@@ -94,7 +94,7 @@ jobs:
         with:
           toolchain: "1.99.0"
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
@@ -172,7 +172,7 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.msrv }}
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
       - name: Confirm MSRV toolchain is active
         shell: bash
         env:
