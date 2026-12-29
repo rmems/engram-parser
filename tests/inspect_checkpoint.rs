@@ -8,7 +8,7 @@ use engram_parser::AnyCheckpoint;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,9 +49,10 @@ fn example() -> &'static Path {
             } else {
                 features.join("-")
             });
-        let status = Command::new(env!("CARGO"))
+        let build = Command::new(env!("CARGO"))
             .args([
                 "build",
+                "--message-format=json-render-diagnostics",
                 "--quiet",
                 "--locked",
                 "--offline",
@@ -62,14 +63,33 @@ fn example() -> &'static Path {
             ])
             .args(["--no-default-features", "--features", &features.join(",")])
             .arg("--target-dir")
-            .arg(&target)
-            .status()
+            .arg(target)
+            .stderr(Stdio::inherit())
+            .output()
             .expect("build inspect_checkpoint");
-        assert!(status.success(), "inspect_checkpoint build failed");
-        target
-            .join("debug/examples")
-            .join(format!("inspect_checkpoint{}", env::consts::EXE_SUFFIX))
+        assert!(
+            build.status.success(),
+            "inspect_checkpoint build failed: {}",
+            build.status
+        );
+        example_executable(&build.stdout)
     })
+}
+
+// An explicit target adds another directory even for the host triple.
+// Cargo reports the executable path for both fresh and rebuilt artifacts.
+fn example_executable(stdout: &[u8]) -> PathBuf {
+    for message in serde_json::Deserializer::from_slice(stdout).into_iter::<serde_json::Value>() {
+        let message = message.expect("parse Cargo build message");
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == "inspect_checkpoint"
+            && message["target"]["kind"][0] == "example"
+            && let Some(executable) = message["executable"].as_str()
+        {
+            return PathBuf::from(executable);
+        }
+    }
+    panic!("Cargo reported no executable for the inspect_checkpoint example");
 }
 
 // The two modes deliberately have identical reports. Check the concrete

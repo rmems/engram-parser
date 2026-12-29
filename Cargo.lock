@@ -26,6 +26,7 @@ version = "0.3.0"
 dependencies = [
  "memmap2",
  "safetensors",
+ "serde_json",
 ]
 
 [[package]]
