@@ -22,6 +22,10 @@ use std::process::ExitCode;
 
 use engram_parser::{AnyCheckpoint, Checkpoint, Result, open_checkpoint};
 
+#[cfg(test)]
+#[path = "inspect_checkpoint/process_tests.rs"]
+mod process_tests;
+
 const DEFAULT_ROWS: usize = 32;
 /// Largest payload the probe will read (64 MiB).
 const PROBE_CAP_BYTES: usize = 64 * 1024 * 1024;
@@ -137,6 +141,12 @@ fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(test)]
+    if env::var_os(process_tests::CHILD_ENV).is_none() {
+        process_tests::run();
+        return ExitCode::SUCCESS;
+    }
+
     let args = match parse_args() {
         Ok(args) => args,
         Err(msg) => {

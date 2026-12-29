@@ -43,6 +43,11 @@ name = "checkpoint_smoke"
 required-features = ["mmap", "safetensors"]
 test = true
 
+[[example]]
+name = "inspect_checkpoint"
+test = true
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = true
