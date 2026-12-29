@@ -134,6 +134,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- **PyTorch fused attention ([RM-1798](https://linear.app/rpd-34/issue/RM-1798)):**
+  Recognize `in_proj_weight` and `in_proj_bias` as fused QKV in attention
+  paths and preserve their weight and bias parameter kinds.
+
 - **Stacked expert projections ([RM-2816](https://linear.app/rpd-34/issue/RM-2816) / #160)**
   Transformer topology now groups compatible rank-three `experts` projections
   under `StackedExperts` and reads the expert count from their leading

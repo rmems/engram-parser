@@ -432,9 +432,15 @@ impl NameParts {
             .map(str::to_owned)
             .collect();
 
-        let param = strip_param_suffix(&mut segments);
+        // PyTorch MultiheadAttention uses these exact terminal parameter names.
+        let packed_attention_param = match segments.last().map(String::as_str) {
+            Some("in_proj_weight") => Some(ParamKind::Weight),
+            Some("in_proj_bias") => Some(ParamKind::Bias),
+            _ => None,
+        };
+        let mut param = strip_param_suffix(&mut segments);
         let gguf_expert = split_gguf_expert_index(&mut segments);
-        let component = segments.last().cloned().unwrap_or_default();
+        let component = segments.last().map_or("", String::as_str);
 
         let (layer_marker, layer) = match position_and_number_after(&segments, LAYER_MARKERS) {
             Some((pos, n)) => (Some(pos), Some(n)),
@@ -459,9 +465,18 @@ impl NameParts {
             || in_experts
             || in_shared_expert;
 
+        if in_attention
+            && !in_feed_forward
+            && let Some(kind) = packed_attention_param
+            && let Some(name) = segments.last_mut()
+        {
+            name.truncate("in_proj".len());
+            param = kind;
+        }
+
         Self {
+            component: segments.last().cloned().unwrap_or_default(),
             segments,
-            component,
             param,
             layer_marker,
             layer,
