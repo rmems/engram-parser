@@ -1,25 +1,59 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Run by Cargo's custom example test harness. A marked child invokes the CLI
-//! entry point in this exact executable, with the same Cargo feature flags.
+//! Re-execute this test binary to give the inspection CLI its own argv,
+//! stdout, stderr and exit status without a nested Cargo invocation.
 
+#[path = "../examples/inspect_checkpoint.rs"]
+mod cli;
+
+use engram_parser::AnyCheckpoint;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const CHILD_ENV: &str = "ENGRAM_INSPECT_CHECKPOINT_TEST_CHILD";
+const CHILD_ENV: &str = "ENGRAM_INSPECT_CHECKPOINT_TEST_CHILD";
 const TOTAL_ROWS: usize = 34;
 const DEFAULT_ROWS: usize = 32;
 // 33 scalar F32 tensors and one two-element F32 tensor. GGUF padding is
 // deliberately excluded from this expected total.
 const PAYLOAD_BYTES: usize = 140;
 
-pub(super) fn run() {
-    let exe = env::current_exe().expect("resolve the example executable");
-    check_fixture(&exe, "gguf", &gguf());
-    #[cfg(feature = "safetensors")]
-    check_fixture(&exe, "safetensors", &safetensors());
+#[test]
+fn inspect_gguf() {
+    check_fixture("gguf", gguf);
+}
+
+#[cfg(feature = "safetensors")]
+#[test]
+fn inspect_safetensors() {
+    check_fixture("safetensors", safetensors);
+}
+
+// The child runs exactly one of the tests above with output capture disabled.
+// Delimit stdout so the parent can discard libtest's preamble without relying
+// on its formatting. Exit directly with the CLI's status before libtest adds
+// its own summary or translates a nonzero status into a test failure.
+const OUTPUT_START: &str = "BEGIN INSPECT CHECKPOINT OUTPUT";
+
+fn run_child(expected: &str) -> ! {
+    let args = env::args().skip_while(|arg| arg != "--").skip(2);
+    println!("{OUTPUT_START}");
+    let status = cli::run(args, |checkpoint, rows| {
+        let actual = match checkpoint {
+            AnyCheckpoint::Gguf(_) => "gguf",
+            #[cfg(feature = "mmap")]
+            AnyCheckpoint::GgufMmap(_) => "gguf-mmap",
+            #[cfg(feature = "safetensors")]
+            AnyCheckpoint::Safetensors(_) => "safetensors",
+            #[cfg(all(feature = "mmap", feature = "safetensors"))]
+            AnyCheckpoint::SafetensorsMmap(_) => "safetensors-mmap",
+            _ => panic!("unexpected checkpoint backend"),
+        };
+        assert_eq!(actual, expected, "inspection backend");
+        cli::report(checkpoint, rows)
+    });
+    process::exit(i32::from(status));
 }
 
 fn tensor_name(index: usize) -> String {
@@ -102,17 +136,31 @@ impl Drop for Fixture {
     }
 }
 
-fn invoke(exe: &Path, path: &Path, flags: &[&str]) -> Output {
-    Command::new(exe)
-        .env(CHILD_ENV, "1")
+fn invoke(exe: &Path, path: &Path, flags: &[&str], expected: &str) -> Output {
+    // After `--`, libtest accepts the CLI arguments as additional exact
+    // filters. Only the current test name can match.
+    let mut output = Command::new(exe)
+        .env(CHILD_ENV, expected)
+        .args(["--exact", "--nocapture", "--"])
+        .arg(std::thread::current().name().expect("libtest test name"))
         .args(flags)
         .arg(path)
         .output()
-        .expect("run inspect_checkpoint as a subprocess")
+        .expect("run inspect_checkpoint as a subprocess");
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let (_, report) = stdout
+        .split_once(OUTPUT_START)
+        .unwrap_or_else(|| panic!("CLI child did not start: {output:?}"));
+    output.stdout = report
+        .strip_prefix('\n')
+        .expect("output marker newline")
+        .as_bytes()
+        .to_vec();
+    output
 }
 
-fn report(exe: &Path, path: &Path, flags: &[&str]) -> String {
-    let output = invoke(exe, path, flags);
+fn report(exe: &Path, path: &Path, flags: &[&str], expected: &str) -> String {
+    let output = invoke(exe, path, flags, expected);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -167,36 +215,42 @@ fn check_error(output: Output, code: i32, diagnostic: &str, usage: bool) {
     assert_eq!(stderr.contains("usage:"), usage, "{stderr}");
 }
 
-fn check_fixture(exe: &Path, extension: &str, bytes: &[u8]) {
-    let fixture = Fixture::new(extension, bytes);
+fn check_fixture(extension: &str, bytes: fn() -> Vec<u8>) {
+    if let Ok(expected) = env::var(CHILD_ENV) {
+        run_child(&expected);
+    }
+    let exe = &env::current_exe().expect("resolve the test executable");
+    let bytes = bytes();
+    let fixture = Fixture::new(extension, &bytes);
     let path = &fixture.0;
-    let limited = report(exe, path, &[]);
-    let all = report(exe, path, &["--all"]);
+    let limited = report(exe, path, &[], extension);
+    let all = report(exe, path, &["--all"], extension);
     check_report(&limited, extension, DEFAULT_ROWS);
     check_report(&all, extension, TOTAL_ROWS);
 
     #[cfg(feature = "mmap")]
     {
-        assert_eq!(report(exe, path, &["--mmap"]), limited);
-        assert_eq!(report(exe, path, &["--mmap", "--all"]), all);
+        let mapped = format!("{extension}-mmap");
+        assert_eq!(report(exe, path, &["--mmap"], &mapped), limited);
+        assert_eq!(report(exe, path, &["--mmap", "--all"], &mapped), all);
     }
     #[cfg(not(feature = "mmap"))]
     check_error(
-        invoke(exe, path, &["--mmap"]),
+        invoke(exe, path, &["--mmap"], "error"),
         1,
         "requires the `mmap` cargo feature",
         false,
     );
 
     check_error(
-        invoke(exe, path, &["--invalid-flag"]),
+        invoke(exe, path, &["--invalid-flag"], "error"),
         2,
         "unknown flag --invalid-flag",
         true,
     );
     fs::write(path, &bytes[..4]).expect("truncate the synthetic checkpoint header");
-    check_error(invoke(exe, path, &[]), 1, "error:", false);
+    check_error(invoke(exe, path, &[], "error"), 1, "error:", false);
     #[cfg(feature = "mmap")]
-    check_error(invoke(exe, path, &["--mmap"]), 1, "error:", false);
+    check_error(invoke(exe, path, &["--mmap"], "error"), 1, "error:", false);
     println!("inspect_checkpoint {extension} subprocess checks passed");
 }

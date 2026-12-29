@@ -22,10 +22,6 @@ use std::process::ExitCode;
 
 use engram_parser::{AnyCheckpoint, Checkpoint, Result, open_checkpoint};
 
-#[cfg(test)]
-#[path = "inspect_checkpoint/process_tests.rs"]
-mod process_tests;
-
 const DEFAULT_ROWS: usize = 32;
 /// Largest payload the probe will read (64 MiB).
 const PROBE_CAP_BYTES: usize = 64 * 1024 * 1024;
@@ -36,9 +32,9 @@ struct Args {
     mmap: bool,
 }
 
-fn parse_args() -> std::result::Result<Args, String> {
+fn parse_args(args: impl Iterator<Item = String>) -> std::result::Result<Args, String> {
     let (mut path, mut all, mut mmap) = (None, false, false);
-    for arg in env::args().skip(1) {
+    for arg in args {
         match arg.as_str() {
             "--all" => all = true,
             "--mmap" => mmap = true,
@@ -67,7 +63,7 @@ fn open(args: &Args) -> Result<AnyCheckpoint> {
 }
 
 /// The whole report sees only the shared contract.
-fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
+pub(crate) fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
     let source = ckpt.source();
     let tensors = ckpt.tensors();
     let total_bytes: usize = tensors.iter().map(|t| t.byte_len).sum();
@@ -140,14 +136,18 @@ fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn main() -> ExitCode {
-    #[cfg(test)]
-    if env::var_os(process_tests::CHILD_ENV).is_none() {
-        process_tests::run();
-        return ExitCode::SUCCESS;
-    }
+    ExitCode::from(run(env::args().skip(1), |checkpoint, rows| {
+        report(checkpoint, rows)
+    }))
+}
 
-    let args = match parse_args() {
+pub(crate) fn run(
+    args: impl Iterator<Item = String>,
+    render: impl FnOnce(&AnyCheckpoint, usize) -> Result<()>,
+) -> u8 {
+    let args = match parse_args(args) {
         Ok(args) => args,
         Err(msg) => {
             if !msg.is_empty() {
@@ -156,15 +156,15 @@ fn main() -> ExitCode {
             eprintln!(
                 "usage: cargo run --example inspect_checkpoint -- [--all] [--mmap] <checkpoint>"
             );
-            return ExitCode::from(2);
+            return 2;
         }
     };
     let rows = if args.all { usize::MAX } else { DEFAULT_ROWS };
-    match open(&args).and_then(|ckpt| report(&ckpt, rows)) {
-        Ok(()) => ExitCode::SUCCESS,
+    match open(&args).and_then(|ckpt| render(&ckpt, rows)) {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::from(1)
+            1
         }
     }
 }
