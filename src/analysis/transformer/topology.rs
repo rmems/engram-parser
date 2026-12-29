@@ -652,10 +652,20 @@ fn build_layer(stack: String, index: usize, tensors: Vec<RoleAssignment>) -> Lay
     let moe_tensors: Vec<&RoleAssignment> = tensors.iter().filter(|t| t.scope.is_moe()).collect();
 
     // A packed QKV bias can accompany three separate projection weights.
+    // Quantized qweight tensors are weights, even though ParamKind groups
+    // them with auxiliary quantization tensors for reporting.
     let has_fused_weight = tensors.iter().any(|t| {
         t.scope == RoleScope::Layer
             && t.role == TensorRole::AttentionQkv
-            && t.param == ParamKind::Weight
+            && match t.param {
+                ParamKind::Weight => true,
+                ParamKind::Bias => false,
+                ParamKind::Other => t
+                    .name
+                    .rsplit(['.', '/'])
+                    .find(|segment| !segment.is_empty())
+                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case("qweight")),
+            }
     });
     let attention = attention_kind(&dense, has_fused_weight);
     let dense_kind = dense_feed_forward_kind(&dense);
