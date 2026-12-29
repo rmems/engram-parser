@@ -79,8 +79,11 @@ fn example() -> &'static Path {
 // An explicit target adds another directory even for the host triple.
 // Cargo reports the executable path for both fresh and rebuilt artifacts.
 fn example_executable(stdout: &[u8]) -> PathBuf {
-    for message in serde_json::Deserializer::from_slice(stdout).into_iter::<serde_json::Value>() {
-        let message = message.expect("parse Cargo build message");
+    for line in stdout.split(|&byte| byte == b'\n') {
+        // Build tools can interleave plain text with Cargo's JSON lines.
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
         if message["reason"] == "compiler-artifact"
             && message["target"]["name"] == "inspect_checkpoint"
             && message["target"]["kind"][0] == "example"
@@ -90,6 +93,16 @@ fn example_executable(stdout: &[u8]) -> PathBuf {
         }
     }
     panic!("Cargo reported no executable for the inspect_checkpoint example");
+}
+
+#[test]
+fn finds_example_among_unrelated_build_output() {
+    let output = br#"build tool banner
+{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"inspect_checkpoint"},"executable":"wrong-kind"}
+{"reason":"compiler-artifact","target":{"kind":["example"],"name":"other"},"executable":"wrong-name"}
+{"reason":"compiler-artifact","target":{"kind":["example"],"name":"inspect_checkpoint"},"executable":"host\\example.exe"}
+"#;
+    assert_eq!(example_executable(output), Path::new(r"host\example.exe"));
 }
 
 // The two modes deliberately have identical reports. Check the concrete
@@ -205,7 +218,7 @@ fn invoke(path: &Path, flags: &[&str]) -> Output {
         .args(flags)
         .arg(path.file_name().unwrap())
         .output()
-        .expect("run inspect_checkpoint")
+        .expect("launch inspect_checkpoint directly (the Cargo target must run on this host)")
 }
 
 fn report(path: &Path, flags: &[&str]) -> String {
