@@ -605,7 +605,7 @@ fn refine_layer_norms(tensors: &mut [RoleAssignment]) {
     }
 }
 
-fn attention_kind(dense: &BTreeSet<TensorRole>) -> AttentionKind {
+fn attention_kind(dense: &BTreeSet<TensorRole>, has_fused_weight: bool) -> AttentionKind {
     use TensorRole::*;
     let fused = dense.contains(&AttentionQkv);
     let out = dense.contains(&AttentionOutput);
@@ -613,7 +613,7 @@ fn attention_kind(dense: &BTreeSet<TensorRole>) -> AttentionKind {
         .iter()
         .filter(|r| dense.contains(r))
         .count();
-    if fused && out {
+    if has_fused_weight && out {
         AttentionKind::FusedQkv
     } else if separate == 3 && out {
         AttentionKind::Separate
@@ -651,7 +651,13 @@ fn build_layer(stack: String, index: usize, tensors: Vec<RoleAssignment>) -> Lay
         .collect();
     let moe_tensors: Vec<&RoleAssignment> = tensors.iter().filter(|t| t.scope.is_moe()).collect();
 
-    let attention = attention_kind(&dense);
+    // A packed QKV bias can accompany three separate projection weights.
+    let has_fused_weight = tensors.iter().any(|t| {
+        t.scope == RoleScope::Layer
+            && t.role == TensorRole::AttentionQkv
+            && t.param == ParamKind::Weight
+    });
+    let attention = attention_kind(&dense, has_fused_weight);
     let dense_kind = dense_feed_forward_kind(&dense);
     let has_dense_mlp = dense_kind != FeedForwardKind::Absent;
     let has_router = tensors.iter().any(|t| t.role == TensorRole::MoeRouter);

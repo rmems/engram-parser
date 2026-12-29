@@ -464,6 +464,40 @@ fn pytorch_fused_attention_preserves_parameter_kinds() {
 }
 
 #[test]
+fn pytorch_packed_attention_bias_does_not_imply_fused_weights() {
+    let bias = "encoder.layers.0.self_attn.in_proj_bias";
+    for (weights, expected) in [
+        (
+            ["q_proj_weight", "k_proj_weight", "v_proj_weight"],
+            AttentionKind::Partial,
+        ),
+        (
+            ["q_proj.weight", "k_proj.weight", "v_proj.weight"],
+            AttentionKind::Separate,
+        ),
+    ] {
+        let mut inv = vec![
+            mock(bias, &[3 * HIDDEN]),
+            mock(
+                "encoder.layers.0.self_attn.out_proj.weight",
+                &[HIDDEN, HIDDEN],
+            ),
+        ];
+        for (weight, width) in weights.into_iter().zip([HIDDEN, HIDDEN / 2, HIDDEN / 2]) {
+            let name = format!("encoder.layers.0.self_attn.{weight}");
+            inv.push(mock(&name, &[HIDDEN, width]));
+        }
+        let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+        assert_eq!(topo.layer(0).unwrap().attention, expected);
+        let tensor = topo.tensor(bias).unwrap();
+        assert_eq!(
+            (tensor.role, tensor.param),
+            (TensorRole::AttentionQkv, ParamKind::Bias)
+        );
+    }
+}
+
+#[test]
 fn pytorch_fused_attention_requires_exact_names_in_attention() {
     let names = [
         "encoder.layers.0.mixer.in_proj_weight",
