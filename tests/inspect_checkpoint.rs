@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Re-execute this test binary to give the inspection CLI its own argv,
-//! stdout, stderr and exit status without a nested Cargo invocation.
+//! Exercise the standalone example and check the selected backend separately.
 
 #[path = "../examples/inspect_checkpoint.rs"]
 mod cli;
@@ -10,9 +9,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CHILD_ENV: &str = "ENGRAM_INSPECT_CHECKPOINT_TEST_CHILD";
 const TOTAL_ROWS: usize = 34;
 const DEFAULT_ROWS: usize = 32;
 // 33 scalar F32 tensors and one two-element F32 tensor. GGUF padding is
@@ -21,25 +20,67 @@ const PAYLOAD_BYTES: usize = 140;
 
 #[test]
 fn inspect_gguf() {
-    check_fixture("gguf", gguf);
+    check_fixture("gguf", &gguf());
 }
 
 #[cfg(feature = "safetensors")]
 #[test]
 fn inspect_safetensors() {
-    check_fixture("safetensors", safetensors);
+    check_fixture("safetensors", &safetensors());
 }
 
-// The child runs exactly one of the tests above with output capture disabled.
-// Delimit stdout so the parent can discard libtest's preamble without relying
-// on its formatting. Exit directly with the CLI's status before libtest adds
-// its own summary or translates a nonzero status into a test failure.
-const OUTPUT_START: &str = "BEGIN INSPECT CHECKPOINT OUTPUT";
+// Cargo does not provide CARGO_BIN_EXE for examples. Build once per test
+// process in a separate target directory so the outer Cargo lock is never
+// needed and a binary from a different feature set cannot be picked up.
+fn example() -> &'static Path {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| {
+        let mut features = Vec::new();
+        if cfg!(feature = "mmap") {
+            features.push("mmap");
+        }
+        if cfg!(feature = "safetensors") {
+            features.push("safetensors");
+        }
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("inspect-cli")
+            .join(if features.is_empty() {
+                "default".to_owned()
+            } else {
+                features.join("-")
+            });
+        let status = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--quiet",
+                "--locked",
+                "--offline",
+                "--jobs",
+                "1",
+                "--example",
+                "inspect_checkpoint",
+            ])
+            .args(["--no-default-features", "--features", &features.join(",")])
+            .arg("--target-dir")
+            .arg(&target)
+            .status()
+            .expect("build inspect_checkpoint");
+        assert!(status.success(), "inspect_checkpoint build failed");
+        target
+            .join("debug/examples")
+            .join(format!("inspect_checkpoint{}", env::consts::EXE_SUFFIX))
+    })
+}
 
-fn run_child(expected: &str) -> ! {
-    let args = env::args().skip_while(|arg| arg != "--").skip(2);
-    println!("{OUTPUT_START}");
-    let status = cli::run(args, |checkpoint, rows| {
+// The two modes deliberately have identical reports. Check the concrete
+// variant independently before relying on the black-box CLI comparisons.
+fn check_backend(path: &Path, flags: &[&str], expected: &str) {
+    let args = flags
+        .iter()
+        .copied()
+        .chain([path.to_str().unwrap()])
+        .map(str::to_owned);
+    let status = cli::run(args, |checkpoint, _| {
         let actual = match checkpoint {
             AnyCheckpoint::Gguf(_) => "gguf",
             #[cfg(feature = "mmap")]
@@ -51,9 +92,9 @@ fn run_child(expected: &str) -> ! {
             _ => panic!("unexpected checkpoint backend"),
         };
         assert_eq!(actual, expected, "inspection backend");
-        cli::report(checkpoint, rows)
+        Ok(())
     });
-    process::exit(i32::from(status));
+    assert_eq!(status, 0, "open {expected}");
 }
 
 fn tensor_name(index: usize) -> String {
@@ -116,12 +157,12 @@ fn safetensors() -> Vec<u8> {
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new(extension: &str, bytes: &[u8]) -> Self {
+    fn new(root: &Path, extension: &str, bytes: &[u8]) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = env::temp_dir().join(format!("engram-inspect-{}-{nonce}", process::id()));
+        let directory = root.join(format!("engram-inspect-{}-{nonce}", process::id()));
         fs::create_dir(&directory).expect("create a private fixture directory");
         let fixture = Self(directory.join(format!("checkpoint.{extension}")));
         fs::write(&fixture.0, bytes).expect("write the synthetic checkpoint");
@@ -136,38 +177,26 @@ impl Drop for Fixture {
     }
 }
 
-fn invoke(exe: &Path, path: &Path, flags: &[&str], expected: &str) -> Output {
-    // After `--`, libtest accepts the CLI arguments as additional exact
-    // filters. Only the current test name can match.
-    let mut output = Command::new(exe)
-        .env(CHILD_ENV, expected)
-        .args(["--exact", "--nocapture", "--"])
-        .arg(std::thread::current().name().expect("libtest test name"))
+fn invoke(path: &Path, flags: &[&str]) -> Output {
+    // A Unix temp directory can contain arbitrary bytes. Keep it out of argv
+    // and out of the report, which only needs the ASCII fixture name.
+    Command::new(example())
+        .current_dir(path.parent().unwrap())
         .args(flags)
-        .arg(path)
+        .arg(path.file_name().unwrap())
         .output()
-        .expect("run inspect_checkpoint as a subprocess");
-    let stdout = std::str::from_utf8(&output.stdout).unwrap();
-    let (_, report) = stdout
-        .split_once(OUTPUT_START)
-        .unwrap_or_else(|| panic!("CLI child did not start: {output:?}"));
-    output.stdout = report
-        .strip_prefix('\n')
-        .expect("output marker newline")
-        .as_bytes()
-        .to_vec();
-    output
+        .expect("run inspect_checkpoint")
 }
 
-fn report(exe: &Path, path: &Path, flags: &[&str], expected: &str) -> String {
-    let output = invoke(exe, path, flags, expected);
+fn report(path: &Path, flags: &[&str]) -> String {
+    let output = invoke(path, flags);
     assert_eq!(
         output.status.code(),
         Some(0),
-        "{path:?} {flags:?}: {}",
+        "{flags:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stderr.is_empty(), "{path:?} {flags:?}: {output:?}");
+    assert!(output.stderr.is_empty(), "{flags:?}: {output:?}");
     String::from_utf8(output.stdout).expect("UTF-8 inventory report")
 }
 
@@ -180,6 +209,10 @@ fn check_report(stdout: &str, extension: &str, rows: usize) {
     assert!(
         fields.contains(&("format", &format!("{extension} (single_file)"))),
         "{stdout}"
+    );
+    assert!(
+        fields.contains(&("path", &format!("checkpoint.{extension}"))),
+        "the report must use the fixture basename"
     );
     assert!(
         fields.contains(&("tensors", &TOTAL_ROWS.to_string())),
@@ -215,42 +248,43 @@ fn check_error(output: Output, code: i32, diagnostic: &str, usage: bool) {
     assert_eq!(stderr.contains("usage:"), usage, "{stderr}");
 }
 
-fn check_fixture(extension: &str, bytes: fn() -> Vec<u8>) {
-    if let Ok(expected) = env::var(CHILD_ENV) {
-        run_child(&expected);
-    }
-    let exe = &env::current_exe().expect("resolve the test executable");
-    let bytes = bytes();
-    let fixture = Fixture::new(extension, &bytes);
+fn check_fixture(extension: &str, bytes: &[u8]) {
+    // Use Cargo's UTF-8 test scratch path for the in-process API, keeping
+    // the process-wide working directory independent of concurrent tests.
+    let probe = Fixture::new(Path::new(env!("CARGO_TARGET_TMPDIR")), extension, bytes);
+    check_backend(&probe.0, &[], extension);
+    #[cfg(feature = "mmap")]
+    check_backend(&probe.0, &["--mmap"], &format!("{extension}-mmap"));
+
+    let fixture = Fixture::new(&env::temp_dir(), extension, bytes);
     let path = &fixture.0;
-    let limited = report(exe, path, &[], extension);
-    let all = report(exe, path, &["--all"], extension);
+    let limited = report(path, &[]);
+    let all = report(path, &["--all"]);
     check_report(&limited, extension, DEFAULT_ROWS);
     check_report(&all, extension, TOTAL_ROWS);
 
     #[cfg(feature = "mmap")]
     {
-        let mapped = format!("{extension}-mmap");
-        assert_eq!(report(exe, path, &["--mmap"], &mapped), limited);
-        assert_eq!(report(exe, path, &["--mmap", "--all"], &mapped), all);
+        assert_eq!(report(path, &["--mmap"]), limited);
+        assert_eq!(report(path, &["--mmap", "--all"]), all);
     }
     #[cfg(not(feature = "mmap"))]
     check_error(
-        invoke(exe, path, &["--mmap"], "error"),
+        invoke(path, &["--mmap"]),
         1,
         "requires the `mmap` cargo feature",
         false,
     );
 
     check_error(
-        invoke(exe, path, &["--invalid-flag"], "error"),
+        invoke(path, &["--invalid-flag"]),
         2,
         "unknown flag --invalid-flag",
         true,
     );
     fs::write(path, &bytes[..4]).expect("truncate the synthetic checkpoint header");
-    check_error(invoke(exe, path, &[], "error"), 1, "error:", false);
+    check_error(invoke(path, &[]), 1, "error:", false);
     #[cfg(feature = "mmap")]
-    check_error(invoke(exe, path, &["--mmap"], "error"), 1, "error:", false);
+    check_error(invoke(path, &["--mmap"]), 1, "error:", false);
     println!("inspect_checkpoint {extension} subprocess checks passed");
 }
