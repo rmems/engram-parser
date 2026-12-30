@@ -8,8 +8,8 @@ use common::*;
 use std::collections::BTreeSet;
 
 use engram_parser::analysis::transformer::{
-    AttentionKind, FeedForwardKind, RoleConfidence, RoleScope, TensorRole, TransformerTopology,
-    discover_topology, discover_topology_from_parts,
+    AttentionKind, FeedForwardKind, ParamKind, RoleConfidence, RoleScope, TensorRole,
+    TransformerTopology, discover_topology, discover_topology_from_parts,
 };
 use engram_parser::{
     Checkpoint, CheckpointMetadata, GgufBackend, MetadataValue, TensorDType, TensorInfo,
@@ -424,6 +424,128 @@ fn gpt2_fused_qkv_and_plain_mlp() {
         TensorRole::PositionEmbedding
     );
     assert!(topo.summary.unknown_tensors.is_empty());
+}
+
+#[test]
+fn pytorch_fused_attention_preserves_parameter_kinds() {
+    for (weight, bias) in [
+        (
+            "encoder.layers.0.self_attn.in_proj_weight",
+            "encoder.layers.0.self_attn.in_proj_bias",
+        ),
+        (
+            "encoder.layers.0.self_attn.in_proj.weight",
+            "encoder.layers.0.self_attn.in_proj.bias",
+        ),
+    ] {
+        let inv = [
+            mock(weight, &[3 * HIDDEN, HIDDEN]),
+            mock(bias, &[3 * HIDDEN]),
+            mock(
+                "encoder.layers.0.self_attn.out_proj.weight",
+                &[HIDDEN, HIDDEN],
+            ),
+        ];
+        let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+        assert_eq!(
+            topo.layer(0).unwrap().attention,
+            AttentionKind::FusedQkv,
+            "{weight}"
+        );
+        for (name, param) in [(weight, ParamKind::Weight), (bias, ParamKind::Bias)] {
+            let tensor = topo.tensor(name).unwrap();
+            assert_eq!(
+                (tensor.role, tensor.param),
+                (TensorRole::AttentionQkv, param),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pytorch_packed_attention_bias_does_not_imply_fused_weights() {
+    let bias = "encoder.layers.0.self_attn.in_proj_bias";
+    for (weights, expected) in [
+        (
+            ["q_proj_weight", "k_proj_weight", "v_proj_weight"],
+            AttentionKind::Partial,
+        ),
+        (
+            ["q_proj.weight", "k_proj.weight", "v_proj.weight"],
+            AttentionKind::Separate,
+        ),
+    ] {
+        let mut inv = vec![
+            mock(bias, &[3 * HIDDEN]),
+            mock(
+                "encoder.layers.0.self_attn.out_proj.weight",
+                &[HIDDEN, HIDDEN],
+            ),
+        ];
+        for (weight, width) in weights.into_iter().zip([HIDDEN, HIDDEN / 2, HIDDEN / 2]) {
+            let name = format!("encoder.layers.0.self_attn.{weight}");
+            inv.push(mock(&name, &[HIDDEN, width]));
+        }
+        let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+        assert_eq!(topo.layer(0).unwrap().attention, expected);
+        let tensor = topo.tensor(bias).unwrap();
+        assert_eq!(
+            (tensor.role, tensor.param),
+            (TensorRole::AttentionQkv, ParamKind::Bias)
+        );
+    }
+}
+
+#[test]
+fn quantized_projection_weights_still_prove_fused_attention() {
+    for (suffix, expected) in [
+        ("qweight", AttentionKind::FusedQkv),
+        ("scales", AttentionKind::Partial),
+    ] {
+        let name = format!("encoder.layers.0.self_attn.qkv_proj.{suffix}");
+        let inv = [
+            mock(&name, &[3 * HIDDEN, HIDDEN]),
+            mock(
+                "encoder.layers.0.self_attn.o_proj.qweight",
+                &[HIDDEN, HIDDEN],
+            ),
+        ];
+        let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+        assert_eq!(topo.layer(0).unwrap().attention, expected, "{name}");
+        let tensor = topo.tensor(&name).unwrap();
+        assert_eq!(
+            (tensor.role, tensor.param),
+            (TensorRole::AttentionQkv, ParamKind::Other)
+        );
+    }
+}
+
+#[test]
+fn pytorch_fused_attention_requires_exact_names_in_attention() {
+    let names = [
+        "encoder.layers.0.mixer.in_proj_weight",
+        "encoder.layers.0.mixer.in_proj_bias",
+        "encoder.layers.0.mlp.in_proj_weight",
+        "encoder.layers.0.mlp.in_proj_bias",
+        "encoder.layers.0.in_proj_weight",
+        "encoder.layers.0.in_proj_bias",
+        "encoder.layers.0.self_attn.mlp.in_proj_bias",
+        "encoder.layers.0.self_attn.extra_in_proj_weight",
+        "encoder.layers.0.self_attn.in_proj_bias_extra",
+        "encoder.layers.0.self_attn.in_proj_bias.weight",
+    ];
+    let inv = names.map(|name| mock(name, &[3 * HIDDEN]));
+    let topo = discover_topology_from_parts(&inv, &CheckpointMetadata::new());
+    assert_eq!(topo.layer(0).unwrap().attention, AttentionKind::Absent);
+    for name in names {
+        let tensor = topo.tensor(name).unwrap();
+        assert_eq!(
+            (tensor.role, tensor.param),
+            (TensorRole::Unknown, ParamKind::Weight),
+            "{name}"
+        );
+    }
 }
 
 #[test]
