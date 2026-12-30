@@ -5,6 +5,13 @@ checkpoints in both GGUF and Safetensors (RM-1800, on the RM-2367 pin set).
 No weights are committed and CI never downloads them: every real-model test
 is `#[ignore]`d and gated by `tests/common/real_fixtures.rs`.
 
+The same tests check the public `components()` view against each checkpoint
+inventory. Every source tensor must occur once, including unclassified tensors,
+with its shape, dtype and role confidence preserved. Repeated discovery must
+produce identical component JSON. Primary layers distinguish dense gates from
+routers and check all three projections for each expert, whether stacked or
+separate. OLMoE's top-8 is configuration only. No tokens are routed.
+
 ## Running
 
 ```bash
@@ -108,7 +115,7 @@ claimed for Qwen3 or OLMoE.
 |---|---|---|---|---|
 | Qwen3-0.6B | GGUF / ST | 28 / 28 | — | 0 / 0 |
 | Qwen2.5-0.5B | GGUF / ST | 24 / 24 | — | 0 / 0 |
-| OLMoE | GGUF / ST | 16 / 16 | 64 / 64 (8 active, no shared) | 0 / 0 |
+| OLMoE | GGUF / ST | 16 / 16 | 64 / 64 (top-8 configured, no shared) | 0 / 0 |
 | Qwen3.5-0.8B | GGUF | 24 text | — | 144 (`ssm_*`, `attn_gate`) |
 | | ST | 24 text + 12 vision + 1 MTP | — | 268 (`linear_attn`, vision, `mtp`) |
 
@@ -120,10 +127,15 @@ Documented format differences the parity checks allow:
   differs per format by design.
 - **Expert storage**: OLMoE GGUF packs experts into stacked
   `ffn_{gate,up,down}_exps` tensors (195 tensors total) while Safetensors
-  keeps one tensor per expert (3219); expert dims compare after dropping the
-  leading expert axis.
+  keeps three separate projections per expert (3219 tensors total). Expert
+  dimensions compare after dropping the leading expert axis.
 - **Hybrid layout**: Qwen3.5's GGUF carries only the 24-layer text tower and
-  names the linear-attention in-projection `attn_qkv` (Partial attention);
-  the Safetensors copy also carries `model.visual.blocks` and `mtp.layers`
-  stacks whose tensors stay Unknown. Six `full_attention` layers
-  (indices 3, 7, 11, 15, 19, 23) are fully classified in both formats.
+  names the linear-attention in-projection `attn_qkv` (partial attention).
+  Six full-attention layers (indices 3, 7, 11, 15, 19, 23) are fully
+  classified in both formats. The Safetensors copy also carries vision
+  and MTP stacks. Its 268 unknowns comprise 162 linear-attention tensors,
+  103 vision tensors and 3 MTP tensors. Some auxiliary roles are recognized.
+  In particular, the global `final_norm` component includes
+  `model.visual.merger.norm.{weight,bias}` and `mtp.norm.weight` alongside
+  `model.language_model.norm.weight`. Use source names to isolate the text
+  tower when comparing global members.

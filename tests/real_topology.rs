@@ -30,6 +30,8 @@
 
 #![cfg_attr(not(feature = "safetensors"), allow(dead_code))]
 
+#[path = "common/real_components.rs"]
+mod real_components;
 #[path = "common/real_fixtures.rs"]
 mod real_fixtures;
 
@@ -138,7 +140,7 @@ const QWEN25: ModelSpec = ModelSpec {
 };
 
 /// OLMoE-1B-7B-0125-Instruct: 16 layers, hidden 2048, 16 heads, 64 routed
-/// experts of FFN 1024 with 8 active, no shared expert, vocab 50304.
+/// experts of FFN 1024 with top-8 configured, no shared expert, vocab 50304.
 const OLMOE: ModelSpec = ModelSpec {
     label: "olmoe-0125-instruct",
     gguf: &OLMOE_GGUF,
@@ -161,8 +163,8 @@ const OLMOE: ModelSpec = ModelSpec {
 
 /// Qwen3.5-0.8B (stretch): a multimodal hybrid — 24 text layers alternating
 /// 18 `linear_attention` and 6 `full_attention` (indices 3, 7, 11, 15, 19,
-/// 23), a 12-block vision tower, and a 1-layer MTP stack. Linear-attention
-/// and vision-only tensors must surface as Unknown, never guessed.
+/// 23), a 12-block vision tower, and a 1-layer MTP stack. Unrecognized
+/// linear-attention and auxiliary tensors must remain unclassified.
 const QWEN35: ModelSpec = ModelSpec {
     label: "qwen3.5-0.8b",
     gguf: &QWEN35_GGUF,
@@ -192,14 +194,16 @@ const QWEN35_FULL_ATTENTION: [usize; 6] = [3, 7, 11, 15, 19, 23];
 /// parallel.
 static RUN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn topology_of(path: &Path) -> TransformerTopology {
+fn topology_of(path: &Path, spec: &ModelSpec) -> TransformerTopology {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     #[cfg(feature = "mmap")]
     let ckpt = engram_parser::open_checkpoint_mmap(path)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     #[cfg(not(feature = "mmap"))]
     let ckpt = open_checkpoint(path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    discover_topology(&ckpt)
+    let topo = discover_topology(&ckpt);
+    real_components::assert_components(&ckpt, &topo, spec);
+    topo
 }
 
 fn report(label: &str, topo: &TransformerTopology) {
@@ -358,6 +362,12 @@ fn assert_config(topo: &TransformerTopology, spec: &ModelSpec, dir: &Path, label
             Some(n),
             "{label}: config num_experts"
         );
+        // Configuration only. No token routing is exercised here.
+        assert_eq!(
+            config_usize(&text, "num_experts_per_tok"),
+            spec.experts_used,
+            "{label}: configured experts per token"
+        );
     }
     let s = &topo.summary;
     assert_eq!(s.layer_count, spec.layers, "{label}: layers vs config");
@@ -380,7 +390,7 @@ fn assert_config(topo: &TransformerTopology, spec: &ModelSpec, dir: &Path, label
 
 fn check_gguf(spec: &ModelSpec) -> Option<TransformerTopology> {
     let dir = fixture_or_skip(spec.gguf)?;
-    let topo = topology_of(&spec.gguf.checkpoint_path(&dir));
+    let topo = topology_of(&spec.gguf.checkpoint_path(&dir), spec);
     let label = format!("{} gguf", spec.label);
     report(&label, &topo);
 
@@ -524,7 +534,7 @@ fn real_qwen35_gguf_topology() {
 #[cfg(feature = "safetensors")]
 fn check_safetensors(spec: &ModelSpec) -> Option<TransformerTopology> {
     let dir = fixture_or_skip(spec.st)?;
-    let topo = topology_of(&spec.st.checkpoint_path(&dir));
+    let topo = topology_of(&spec.st.checkpoint_path(&dir), spec);
     let label = format!("{} safetensors", spec.label);
     report(&label, &topo);
 
