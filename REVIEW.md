@@ -3,6 +3,37 @@
 Local commands that must pass before merge or PR for this crate.
 Aligned with `.github/workflows/ci.yml` and the README Development section.
 
+## Merge queue
+
+After the guardrails are on `main` and verified, provision the dedicated
+`mergify-ready` label. Before applying it and commenting `@mergifyio queue`,
+record the current PR head and `main` SHAs, verify CI and every applicable
+review on that head, resolve outstanding findings, and confirm that any native
+stack dependencies have landed.
+
+For reviewers without a reliable per-head success check, record the completed
+reviews and their evidence in the PR. This includes Codex security review and
+any requested Amazon Q, cubic, or Vortex reviews. For Qlty, verify any substantive
+app checks that are reported and leave usage-only quota notices informational.
+Use the GitHub commit status `engram/reviewed-head` on the reviewed SHA to
+attest to that evidence. Pending, missing, skipped, and quota-blocked required
+reviews leave the PR on hold. A push or base change requires fresh qualification
+and a new manual queue request.
+
+## CodeFactor settings
+
+[CodeFactor's analysis tools](https://docs.codefactor.io/bootcamp/analysis-tools/)
+document Clippy's `clippy.toml`, Yamllint's `.yamllint`, and the duplication
+checker's `.cfduplication.yml`. The existing `.yamllint` specifies the repository's
+120-column limit. Keep security, complexity, and duplication checks enabled.
+There are no new rule suppressions or file exclusions. Cargo's `target/` build
+output is already untracked.
+
+Confirm branch and PR analysis in CodeFactor settings before marking rollout
+complete. If an exclusion becomes necessary, use the documented
+[Ignore Files settings](https://docs.codefactor.io/common-tasks/ignoring-files/)
+and limit it to verified generated, build, or vendor paths.
+
 **Charter:** pure-Rust, **zero-dependency by default** checkpoint parse + MoE
 raw expert extract — GGUF v3 plus packed K-quant dequant (Q8_0 / Q5_K / Q6_K /
 IQ3_M block). Optional `mmap` feature (#45) adds `memmap2` (`load_gguf_mmap`).

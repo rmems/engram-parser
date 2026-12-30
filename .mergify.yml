@@ -1,0 +1,47 @@
+# RM-185: one manually requested squash queue for current main-based PRs.
+merge_queue:
+  max_parallel_checks: 1
+
+commands_restrictions:
+  queue:
+    conditions:
+      - sender=rmems
+  requeue:
+    conditions:
+      - sender=rmems
+
+queue_rules:
+  - name: default
+    batch_size: 1
+    max_checks_retries: 0
+    merge_method: squash
+    queue_conditions: &required_conditions
+      - base=main
+      - label=mergify-ready
+      - -closed
+      - -draft
+      - -conflict
+      - '#commits-behind=0'
+      - '#review-requested=0'
+      - '#changes-requested-reviews-by=0'
+      - '#review-threads-unresolved=0'
+      - check-success=CodeFactor
+      - check-success=@codefactor-io/CodeFactor
+      - check-success=@github-actions/Rust fmt and Clippy (1.99.0)
+      - check-success=@github-actions/MSRV (Cargo.toml rust-version)
+      - check-success=@github-actions/Test (ubuntu-latest, default)
+      - check-success=@github-actions/Test (ubuntu-latest, all)
+      - check-success=@github-actions/Test (windows-latest, default)
+      - check-success=@github-actions/Test (windows-latest, all)
+      - check-success=@github-actions/Test (macos-latest, default)
+      - check-success=@github-actions/Test (macos-latest, all)
+      - check-success=@github-actions/Coverage (Linux, all features)
+      - check-success=@github-actions/Qlty workflow lint and maintainability
+      - check-success=@github-actions/RustSec Audit
+      - check-success=@codecov/codecov/patch
+      - check-success=@blocksorg/Blocks PR Review
+      - check-success=@kilo-code-bot/Kilo Code Review
+      - check-success=@coderabbitai/CodeRabbit
+      # Maintainer attestation of reviews that lack a reliable success check.
+      - check-success=engram/reviewed-head
+    merge_conditions: *required_conditions
