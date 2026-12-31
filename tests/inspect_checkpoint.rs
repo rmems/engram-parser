@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TOTAL_ROWS: usize = 34;
@@ -27,6 +28,26 @@ fn inspect_gguf() {
 #[test]
 fn inspect_safetensors() {
     check_fixture("safetensors", &safetensors());
+}
+
+fn example_build() -> Command {
+    let mut build = Command::new(env!("CARGO"));
+    // A runner can start this test binary outside the checkout.
+    build.current_dir(env!("CARGO_MANIFEST_DIR")).arg("build");
+    // Direct launches lack Cargo's rustup environment. Without it, rustc
+    // proxies in dependency directories can select a different toolchain.
+    if let Some(toolchain) = option_env!("RUSTUP_TOOLCHAIN") {
+        build.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    build
+}
+
+#[test]
+fn example_build_uses_manifest_directory() {
+    assert_eq!(
+        example_build().get_current_dir(),
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")))
+    );
 }
 
 // Cargo does not provide CARGO_BIN_EXE for examples. Build once per test
@@ -49,9 +70,8 @@ fn example() -> &'static Path {
             } else {
                 features.join("-")
             });
-        let build = Command::new(env!("CARGO"))
+        let build = example_build()
             .args([
-                "build",
                 "--message-format=json-render-diagnostics",
                 "--quiet",
                 "--locked",
@@ -191,11 +211,14 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(root: &Path, extension: &str, bytes: &[u8]) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = root.join(format!("engram-inspect-{}-{nonce}", process::id()));
+        Self::new_at(root, extension, bytes, SystemTime::now())
+    }
+
+    fn new_at(root: &Path, extension: &str, bytes: &[u8], now: SystemTime) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let nonce = now.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let directory = root.join(format!("engram-inspect-{}-{nonce}-{id}", process::id()));
         fs::create_dir(&directory).expect("create a private fixture directory");
         let fixture = Self(directory.join(format!("checkpoint.{extension}")));
         fs::write(&fixture.0, bytes).expect("write the synthetic checkpoint");
@@ -208,6 +231,17 @@ impl Drop for Fixture {
         let _ = fs::remove_file(&self.0);
         let _ = fs::remove_dir(self.0.parent().unwrap());
     }
+}
+
+#[test]
+fn fixtures_created_at_the_same_instant_are_independent() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let now = SystemTime::now();
+    let first = Fixture::new_at(root, "gguf", b"first", now);
+    let second = Fixture::new_at(root, "gguf", b"second", now);
+    assert_ne!(first.0.parent(), second.0.parent());
+    drop(first);
+    assert_eq!(fs::read(&second.0).unwrap(), b"second");
 }
 
 fn invoke(path: &Path, flags: &[&str]) -> Output {
