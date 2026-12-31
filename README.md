@@ -3,6 +3,7 @@
 [![CI](https://github.com/rmems/engram-parser/actions/workflows/ci.yml/badge.svg)](https://github.com/rmems/engram-parser/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/rmems/engram-parser/graph/badge.svg?token=zIX63gAh4q)](https://codecov.io/gh/rmems/engram-parser)
 [![Maintainability](https://qlty.sh/gh/rmems/projects/engram-parser/maintainability.svg)](https://qlty.sh/gh/rmems/projects/engram-parser)
+[![CodeFactor grade](https://www.codefactor.io/repository/github/rmems/engram-parser/badge)](https://www.codefactor.io/repository/github/rmems/engram-parser)
 [![Rust 1.99.0](https://img.shields.io/badge/Rust-1.99.0-orange)](https://github.com/rmems/engram-parser/blob/main/rust-toolchain.toml)
 [![MSRV 1.88.0](https://img.shields.io/badge/MSRV-1.88.0-blue)](https://github.com/rmems/engram-parser/blob/main/Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
