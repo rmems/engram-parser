@@ -32,9 +32,9 @@ struct Args {
     mmap: bool,
 }
 
-fn parse_args() -> std::result::Result<Args, String> {
+fn parse_args(args: impl Iterator<Item = String>) -> std::result::Result<Args, String> {
     let (mut path, mut all, mut mmap) = (None, false, false);
-    for arg in env::args().skip(1) {
+    for arg in args {
         match arg.as_str() {
             "--all" => all = true,
             "--mmap" => mmap = true,
@@ -63,7 +63,7 @@ fn open(args: &Args) -> Result<AnyCheckpoint> {
 }
 
 /// The whole report sees only the shared contract.
-fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
+pub(crate) fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
     let source = ckpt.source();
     let tensors = ckpt.tensors();
     let total_bytes: usize = tensors.iter().map(|t| t.byte_len).sum();
@@ -136,8 +136,18 @@ fn report(ckpt: &dyn Checkpoint, rows: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn main() -> ExitCode {
-    let args = match parse_args() {
+    ExitCode::from(run(env::args().skip(1), |checkpoint, rows| {
+        report(checkpoint, rows)
+    }))
+}
+
+pub(crate) fn run(
+    args: impl Iterator<Item = String>,
+    render: impl FnOnce(&AnyCheckpoint, usize) -> Result<()>,
+) -> u8 {
+    let args = match parse_args(args) {
         Ok(args) => args,
         Err(msg) => {
             if !msg.is_empty() {
@@ -146,15 +156,15 @@ fn main() -> ExitCode {
             eprintln!(
                 "usage: cargo run --example inspect_checkpoint -- [--all] [--mmap] <checkpoint>"
             );
-            return ExitCode::from(2);
+            return 2;
         }
     };
     let rows = if args.all { usize::MAX } else { DEFAULT_ROWS };
-    match open(&args).and_then(|ckpt| report(&ckpt, rows)) {
-        Ok(()) => ExitCode::SUCCESS,
+    match open(&args).and_then(|ckpt| render(&ckpt, rows)) {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::from(1)
+            1
         }
     }
 }
