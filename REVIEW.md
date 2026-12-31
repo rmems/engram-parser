@@ -5,20 +5,33 @@ Aligned with `.github/workflows/ci.yml` and the README Development section.
 
 ## Merge queue
 
-After the guardrails are on `main` and verified, provision the dedicated
-`mergify-ready` label. Before applying it and commenting `@mergifyio queue`,
-record the current PR head and `main` SHAs, verify CI and every applicable
-review on that head, resolve outstanding findings, and confirm that any native
-stack dependencies have landed.
+The queue is deliberately locked at entry and merge. Both phases require
+`base=main` and `base!=main`, so even a green, labelled PR stays on hold.
+Keep the hold until a separate reviewed change enforces trusted evidence
+for the repository, PR number, head SHA, and base branch and SHA at both phases.
 
-For reviewers without a reliable per-head success check, record the completed
-reviews and their evidence in the PR. This includes Codex security review and
-any requested Amazon Q, cubic, or Vortex reviews. For Qlty, verify any substantive
-app checks that are reported and leave usage-only quota notices informational.
-Use the GitHub commit status `engram/reviewed-head` on the reviewed SHA to
-attest to that evidence. Pending, missing, skipped, and quota-blocked required
-reviews leave the PR on hold. A push or base change requires fresh qualification
-and a new manual queue request.
+The bare `engram/reviewed-head` commit status is scoped to a commit. Two PRs
+can share that commit, and the base can change while the head stays the same.
+Mergify checks the status conclusion. The evidence gate that replaces this
+status must verify the PR and both revisions, reject stale or missing evidence,
+and prevent reuse across PRs that share a head. Verify those cases and a valid
+qualification before removing the hold.
+[Mergify check semantics](https://docs.mergify.com/configuration/conditions/checks/)
+
+After activation, the maintainer verifies all required CI and reviews on the
+current head and base, resolves findings, and confirms native stack dependencies
+have landed. Only then apply `mergify-ready` and request the queue manually.
+Keep `#commits-behind=0` at entry and merge. If the base advances or the PR head
+changes while waiting, dequeue, update the branch if needed, and qualify the
+new head/base pair before making a fresh request.
+
+Required reviews that are missing, pending, skipped, quota-blocked, neutral,
+or failed hold the PR. For CodeRabbit, wait for the service to recover and
+verify a successful review from `coderabbitai` on the exact current head.
+Record completed reviews that lack reliable check runs, including Codex
+security review and any requested Amazon Q, cubic, or Vortex reviews, in the
+trusted evidence. Check substantive Qlty results when applicable. Qlty's
+usage-only quota notice is informational.
 
 ## CodeFactor settings
 

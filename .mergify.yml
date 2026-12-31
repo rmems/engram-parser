@@ -17,10 +17,14 @@ queue_rules:
     merge_method: squash
     queue_conditions: &required_conditions
       - base=main
+      # Activation hold. Both phases stay locked until PR-specific evidence
+      # is enforced for the current head and base. See REVIEW.md.
+      - base!=main
       - label=mergify-ready
       - -closed
       - -draft
       - -conflict
+      # A base advance after queue entry also invalidates qualification.
       - '#commits-behind=0'
       - '#review-requested=0'
       - '#changes-requested-reviews-by=0'
@@ -41,7 +45,8 @@ queue_rules:
       - check-success=@codecov/codecov/patch
       - check-success=@blocksorg/Blocks PR Review
       - check-success=@kilo-code-bot/Kilo Code Review
+      # Rate-limited and skipped reviews leave the PR on hold.
       - check-success=@coderabbitai/CodeRabbit
-      # Maintainer attestation of reviews that lack a reliable success check.
+      # Legacy status. Replace it with an enforced review evidence gate before activation.
       - check-success=engram/reviewed-head
     merge_conditions: *required_conditions
